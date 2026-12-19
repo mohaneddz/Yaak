@@ -1,24 +1,30 @@
 # Veil Progress & Known Limitations
 
-## Completed (Baseline v0.1)
+## Completed (v0.2 Hardened + Cinematic UI)
 
-- **Environment & Repository:** Initialized `D:\Programming\Desktop\Tauri\Personal\Veil` with isolated Python 3.11.15 venv (`uv`) and React 19 / TypeScript / Vite frontend (`frontend/`).
-- **Documentation:** Authored `PROJECT.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `AGENTS.md`, `BENCHMARKS.md`, and `PROGRESS.md`.
-- **Media Ingestion & Database:** Implemented FFprobe metadata extraction, deterministic chunked SHA-256 fingerprinting, PySceneDetect scene boundary detection, safe-by-default blurred thumbnail/preview extraction, and SQLite storage (WAL mode) with analysis caching keyed by `(fingerprint, detector_id, model_version, settings_hash)`.
-- **Detectors:**
-  - `nudenet_320n`: Real ONNX Runtime adapter wrapping NudeNet 3.4.2 (`320n.onnx`, MIT license) with configurable confidence threshold, NMS, and provider selection (fixing upstream's hardcoded thresholds and commented-out providers).
-  - `subtitle_profanity`: `pysubs2`-based SRT/VTT/ASS/SSA profanity matcher with configurable lexicon.
-  - `synthetic_marker`: Deterministic HSV magenta-block detector strictly for lawful synthetic pipeline tests.
-- **Tracking & Temporal Merging:** Baseline greedy IoU + center-proximity tracker with linear bounding-box interpolation and scene-boundary-aware temporal event merging.
-- **Policy & Non-Destructive Export:** All 9 policy actions (`ignore`, `blur_region`, `cover_region`, `obscure_frame`, `mute_audio`, `bleep_audio`, `replace_subtitle`, `skip_interval`, `manual_review`) compile into a deterministic `EditManifest` JSON without touching original files. FFmpeg renderer executes visual masking, audio mute/bleep, and `trim`/`atrim`/`concat` interval skipping with verified A/V sync (`16.99 ms` drift) and post-cut subtitle timestamp remapping.
-- **Interactive React UI:** Built media ingest bar, safe-by-default preview with explicit reveal toggle, interactive multi-lane timeline (scene cuts, events, skipped intervals), event review table (confirm/reject), live policy editor, and export panel. Frontend compiles cleanly (`tsc -b && vite build`).
-- **Automated Verification:** End-to-end `pytest` suite (`backend/tests/test_pipeline.py`) passes on lawful synthetic fixtures + NudeNet adapter smoke test.
+- **Temporal Censorship Reliability:**
+  - Upgraded tracker (`veil/processing/tracker.py`) to frame-grouped 1-to-1 matching (preserving simultaneous overlapping regions as distinct tracks) with constant-velocity box prediction for rapid movement and occlusion recovery.
+  - Added configurable temporal padding, tracked-region safety margins (`region_margin_pct`, `region_margin_px`), file-boundary clamping (`t=0.0s` / `duration_s`), and explicit uncertainty flags (`low_confidence`, `single_frame_detection`, `occlusion_gap`, `rapid_motion`).
+  - Added full coverage tracking (`CoverageReport`: `analyzed_intervals`, `unanalyzed_intervals`, `uncertain_event_ids`) so unanalyzed intervals are never silently presented as safe.
+  - Added opaque full-frame blackout (`cover_frame`) in addition to opaque region masking (`cover_region`), region blur (`blur_region`), and full-frame blur (`obscure_frame`), plus conservative per-category `uncertain_action` routing.
+- **Speech Pipeline (Faster-Whisper):**
+  - Integrated optional lazy-loaded `WhisperProfanityDetector` (`faster-whisper==1.2.1`, default `tiny.en`, automatic CPU `int8` fallback) with word-level timestamps, configurable dictionaries, companion SRT generation, and explicit separation of `asr_transcription_uncertainty` vs. `profanity_classification_uncertainty`.
+- **Scalable Export, Cancellation & Local Security:**
+  - Replaced chained FFmpeg `split/crop/boxblur/overlay` graphs with a single-pass OpenCV masked video pipe (`opencv_mask_pipe`) + FFmpeg `-filter_complex_script`, cutting 12s 360p export time from `18.51s` to **`0.352s`** (52× faster) and rendering a 90s 720p clip with 15 moving masks + 6 audio mutes in **`9.06s`** (`5.0 ms` A/V sync drift).
+  - Preserves multiple audio streams across muting, bleeping, and interval cuts.
+  - Added thread-safe job cancellation (`/api/jobs/{job_id}/cancel`) that preserves partial `analyzed_intervals` on cancelled analysis and cleans up incomplete files on cancelled export.
+  - Hardened local API: strict loopback CORS, optional `X-Veil-Token` auth header, path-traversal sanitization, explicit refusal to overwrite original source media, HTTP 422 on malformed media, and loopback-only HTTP Range streaming (`/api/media/{id}/stream`).
+- **Cinematic Frontend Redesign & Live Smoke Test:**
+  - Redesigned React frontend into a dark-ink & charcoal media studio with muted lilac accents, warm ivory editorial typography, abstract veiled-eye emblem, and 5 dedicated views: **Library**, **Watch**, **Studio** (viewport + 4-track timeline + contextual Viewing rules & Selected event inspector), **Profiles**, and **Settings**.
+  - Verified live end-to-end across all 5 views (`9/9` browser smoke-test steps passed, 0 console errors, 0 HTTP 4xx/5xx errors).
+- **Regression Tests & Evaluation Harness:**
+  - 6/6 automated `pytest` tests passing (`test_pipeline.py` + `test_hardening.py`) covering temporal edge cases, opaque mask coverage (`>= 98%`), bleep/multi-audio, Whisper ASR uncertainty attribution, cancellation, malformed media, and API security.
+  - Added `veil/evaluation.py` for honest per-category precision, recall, F1, false-positive rate, and temporal coverage reporting.
 
 ## Unresolved Limitations & Open Work
 
-1. **No Labeled Real-World Precision/Recall Yet:** NudeNet 320n has only been smoke-tested on non-explicit synthetic frames (0 false positives, 133.5 FPS CPU). Formal precision/recall evaluation requires a lawful labeled evaluation set.
-2. **Unsupported Categories Remain Planned:** Kissing, contextual sexual content, graphic violence, and custom user categories are **not implemented** and are explicitly labeled `planned` in the API and UI. `revealing_clothing` (NudeNet covered/belly classes) is experimental.
-3. **Audio ASR Profanity (Faster-Whisper) Not Yet Wired:** Profanity detection currently requires an external `.srt`/`.vtt`/`.ass` subtitle file. Faster-Whisper word-timestamp ASR is scoped for Phase 2.
-4. **FFmpeg `blur_region` Scaling:** Piecewise `split/crop/boxblur/overlay` chains took `18.51s` on a 12s 360p clip. Longer/higher-res videos will need box coalescing, NVENC encoding, or a single-pass masked frame pipeline.
-5. **Tauri 2 Desktop Packaging Pending:** React and Python apps are intentionally developed and verified independently first; Tauri 2 sidecar bundling and live filtered playback are scheduled for Phase 3.
-6. **GPU Execution Provider:** Baseline uses `onnxruntime` CPUExecutionProvider (`133.5 FPS` on NudeNet 320n). `onnxruntime-gpu` (CUDA 12.2 on RTX 4070) has not yet been benchmarked.
+1. **Real-World Explicit Detection Accuracy Unmeasured:** No explicit datasets were scraped or collected. Formal precision/recall validation of NudeNet 320n requires user-supplied lawful labeled evaluation material.
+2. **Unsupported Categories Remain Planned:** Intimacy/kissing, contextual sexual content, graphic violence, and custom user categories remain explicitly labeled `Planned` (disabled in UI, never faked). `revealing_clothing` remains experimental.
+3. **Live Watch Mode Audio Bleep:** Watch mode currently mutes audio live during profanity intervals (bleep tone is rendered in Export; WebAudio live bleep synthesis in Watch mode is a minor follow-up).
+4. **Tauri 2 Desktop Packaging Deferred:** Intentionally held until Phase 3 so backend/frontend reliability stays decoupled and fast to iterate.
+5. **GPU Inference (`onnxruntime-gpu`):** NudeNet 320n runs at `123.87 FPS` on CPU (`CPUExecutionProvider`), and `h264_nvenc` showed no speedup over `libx264 veryfast` at 720p (`9.32s` vs `9.06s`). GPU execution will be revisited when heavier models or 4K pipelines are introduced.
