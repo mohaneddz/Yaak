@@ -6,6 +6,7 @@ from veil.detectors.base import VisualDetector
 from veil.detectors.nudenet_adapter import NudeNetAdapter
 from veil.detectors.subtitle_profanity import SubtitleProfanityDetector
 from veil.detectors.synthetic_adapter import SyntheticMarkerDetector
+from veil.detectors.whisper_profanity import WhisperProfanityDetector
 from veil.models import CapabilityStatus, DetectorInfo
 
 
@@ -24,6 +25,11 @@ def get_subtitle_profanity_detector() -> SubtitleProfanityDetector:
     return SubtitleProfanityDetector()
 
 
+@lru_cache(maxsize=4)
+def get_whisper_profanity_detector(model_size: str = "tiny.en") -> WhisperProfanityDetector:
+    return WhisperProfanityDetector(model_size=model_size)
+
+
 def get_visual_detector(detector_id: str) -> VisualDetector:
     if detector_id == NudeNetAdapter.DETECTOR_ID:
         return get_nudenet_detector()
@@ -37,17 +43,8 @@ def list_all_detectors() -> list[DetectorInfo]:
     detectors: list[DetectorInfo] = [
         get_nudenet_detector().info(),
         get_subtitle_profanity_detector().info(),
+        get_whisper_profanity_detector().info(),
         get_synthetic_detector().info(),
-        DetectorInfo(
-            id="whisper_profanity",
-            name="Faster-Whisper ASR Profanity (Planned/Optional)",
-            modality="audio",
-            model_version="planned",
-            license="MIT (faster-whisper)",
-            status=CapabilityStatus.PLANNED,
-            supported_categories=["profanity"],
-            notes="Speech-to-text word-timestamp profanity detection when subtitles are unavailable.",
-        ),
         DetectorInfo(
             id="violence_detector",
             name="Graphic Violence Detector (Planned)",
