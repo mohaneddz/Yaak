@@ -26,6 +26,45 @@ def compute_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> f
     return inter_area / float(union_area) if union_area > 0 else 0.0
 
 
+def expand_tracked_box(
+    box: TrackedBox,
+    margin_pct: float = 0.0,
+    margin_px: int = 0,
+    frame_width: int | None = None,
+    frame_height: int | None = None,
+) -> TrackedBox:
+    """Expand a TrackedBox symmetrically by margin_pct and margin_px, clamped to frame bounds."""
+    if margin_pct <= 0 and margin_px <= 0:
+        return box
+    dx = max(margin_px, int(round(box.w * margin_pct)))
+    dy = max(margin_px, int(round(box.h * margin_pct)))
+    x1 = box.x - dx
+    y1 = box.y - dy
+    x2 = box.x + box.w + dx
+    y2 = box.y + box.h + dy
+
+    if frame_width is not None:
+        x1 = max(0, min(x1, frame_width - 2))
+        x2 = max(x1 + 2, min(x2, frame_width))
+    else:
+        x1 = max(0, x1)
+    if frame_height is not None:
+        y1 = max(0, min(y1, frame_height - 2))
+        y2 = max(y1 + 2, min(y2, frame_height))
+    else:
+        y1 = max(0, y1)
+
+    return TrackedBox(
+        timestamp_s=box.timestamp_s,
+        x=int(x1),
+        y=int(y1),
+        w=int(x2 - x1),
+        h=int(y2 - y1),
+        confidence=box.confidence,
+        interpolated=box.interpolated,
+    )
+
+
 @dataclass
 class Track:
     category: str
@@ -36,20 +75,46 @@ class Track:
     def last_detection(self) -> RawFrameDetection:
         return self.detections[-1]
 
+    def predict_box(self, target_t: float) -> tuple[int, int, int, int] | None:
+        """Constant-velocity box prediction for rapid-motion and occlusion recovery."""
+        boxed = [d for d in self.detections if d.box is not None]
+        if not boxed:
+            return None
+        last = boxed[-1]
+        assert last.box is not None
+        if len(boxed) < 2:
+            return last.box
+        prev = boxed[-2]
+        assert prev.box is not None
+        dt_prev = last.timestamp_s - prev.timestamp_s
+        dt_next = target_t - last.timestamp_s
+        if dt_prev <= 1e-4 or dt_next <= 0 or dt_next > 1.5:
+            return last.box
+        vx = (last.box[0] - prev.box[0]) / dt_prev
+        vy = (last.box[1] - prev.box[1]) / dt_prev
+        return (
+            int(round(last.box[0] + vx * dt_next)),
+            int(round(last.box[1] + vy * dt_next)),
+            last.box[2],
+            last.box[3],
+        )
+
 
 def build_iou_tracks(
     detections: list[RawFrameDetection],
     max_gap_s: float = 1.0,
-    iou_threshold: float = 0.15,
+    iou_threshold: float = 0.12,
     scene_boundaries: list[float] | None = None,
 ) -> list[Track]:
     """
-    Baseline greedy IoU tracker.
-    Links frame-level detections of the same category across sampled frames when
-    temporal gap <= max_gap_s, no scene boundary lies between them, and either
-    IoU >= iou_threshold or centers are within 1.5x box diagonal (handles fast motion).
+    Frame-grouped greedy IoU + velocity-predicted tracker.
+    - Preserves multiple simultaneous / overlapping regions as distinct tracks (1-to-1 per frame).
+    - Never bridges across scene boundaries.
+    - Handles rapid movement and short occlusions via velocity prediction and proximity fallback.
     """
-    sorted_dets = sorted(detections, key=lambda d: (d.timestamp_s, -d.confidence))
+    if not detections:
+        return []
+
     boundaries = sorted(scene_boundaries or [])
 
     def crosses_scene(t1: float, t2: float) -> bool:
@@ -58,48 +123,70 @@ def build_iou_tracks(
                 return True
         return False
 
+    # Group detections by timestamp so simultaneous objects on the same frame are matched 1-to-1
+    frame_groups: list[tuple[float, list[RawFrameDetection]]] = []
+    for det in sorted(detections, key=lambda d: (d.timestamp_s, -d.confidence)):
+        if frame_groups and abs(frame_groups[-1][0] - det.timestamp_s) < 1e-4:
+            frame_groups[-1][1].append(det)
+        else:
+            frame_groups.append((det.timestamp_s, [det]))
+
     active_tracks: list[Track] = []
     finished_tracks: list[Track] = []
 
-    for det in sorted_dets:
-        best_track: Track | None = None
-        best_score = -1.0
-
+    for ts, frame_dets in frame_groups:
+        # Retire tracks that timed out or crossed a scene cut
         still_active: list[Track] = []
         for tr in active_tracks:
-            dt = det.timestamp_s - tr.last_detection.timestamp_s
-            if dt > max_gap_s or crosses_scene(tr.last_detection.timestamp_s, det.timestamp_s):
+            dt = ts - tr.last_detection.timestamp_s
+            if dt > max_gap_s or crosses_scene(tr.last_detection.timestamp_s, ts):
                 finished_tracks.append(tr)
-                continue
-            still_active.append(tr)
-
-            if tr.category != det.category:
-                continue
-
-            last_box = tr.last_detection.box
-            if last_box is not None and det.box is not None:
-                iou = compute_iou(last_box, det.box)
-                # Also allow center proximity fallback when box moves quickly between sampled frames
-                lx, ly, lw, lh = last_box
-                dx, dy, dw, dh = det.box
-                dist = ((lx + lw / 2 - (dx + dw / 2)) ** 2 + (ly + lh / 2 - (dy + dh / 2)) ** 2) ** 0.5
-                diag = max(1.0, ((lw + dw) / 2) ** 2 + ((lh + dh) / 2) ** 2) ** 0.5
-                proximity_ok = dist <= diag * 1.5
-                if iou >= iou_threshold or proximity_ok:
-                    score = iou + (0.05 if proximity_ok else 0.0)
-                    if score > best_score:
-                        best_score = score
-                        best_track = tr
-            elif last_box is None and det.box is None:
-                if best_track is None:
-                    best_track = tr
-                    best_score = 1.0
-
+            else:
+                still_active.append(tr)
         active_tracks = still_active
-        if best_track is not None:
-            best_track.detections.append(det)
-        else:
-            active_tracks.append(Track(category=det.category, raw_label=det.raw_label, detections=[det]))
+
+        # Build candidate (score, track_idx, det_idx) pairs
+        candidates: list[tuple[float, int, int]] = []
+        for ti, tr in enumerate(active_tracks):
+            pred_box = tr.predict_box(ts)
+            last_box = tr.last_detection.box
+            for di, det in enumerate(frame_dets):
+                if tr.category != det.category:
+                    continue
+                if last_box is not None and det.box is not None:
+                    iou_last = compute_iou(last_box, det.box)
+                    iou_pred = compute_iou(pred_box, det.box) if pred_box is not None else 0.0
+                    iou = max(iou_last, iou_pred)
+
+                    ref = pred_box or last_box
+                    rx, ry, rw, rh = ref
+                    dx, dy, dw, dh = det.box
+                    dist = ((rx + rw / 2 - (dx + dw / 2)) ** 2 + (ry + rh / 2 - (dy + dh / 2)) ** 2) ** 0.5
+                    diag = max(1.0, ((rw + dw) / 2) ** 2 + ((rh + dh) / 2) ** 2) ** 0.5
+                    # Allow larger proximity radius for velocity-predicted fast motion
+                    proximity_ok = dist <= diag * 2.0
+                    if iou >= iou_threshold or proximity_ok:
+                        score = iou + max(0.0, 0.25 * (1.0 - dist / (diag * 2.0)))
+                        candidates.append((score, ti, di))
+                elif last_box is None and det.box is None:
+                    candidates.append((1.0, ti, di))
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        used_tracks: set[int] = set()
+        used_dets: set[int] = set()
+
+        for _score, ti, di in candidates:
+            if ti in used_tracks or di in used_dets:
+                continue
+            active_tracks[ti].detections.append(frame_dets[di])
+            used_tracks.add(ti)
+            used_dets.add(di)
+
+        for di, det in enumerate(frame_dets):
+            if di not in used_dets:
+                active_tracks.append(
+                    Track(category=det.category, raw_label=det.raw_label, detections=[det])
+                )
 
     finished_tracks.extend(active_tracks)
     return finished_tracks
@@ -107,19 +194,20 @@ def build_iou_tracks(
 
 def interpolate_tracked_boxes(
     boxes: list[TrackedBox],
-    step_s: float = 0.1,
+    step_s: float = 0.05,
     frame_width: int | None = None,
     frame_height: int | None = None,
+    pad_start_s: float | None = None,
+    pad_end_s: float | None = None,
 ) -> list[TrackedBox]:
     """
-    Linearly interpolate bounding boxes between sampled detections so visual
-    masking follows moving regions smoothly without gaps.
+    Linearly interpolate bounding boxes between sampled detections and optionally
+    extend edge boxes to [pad_start_s, pad_end_s] so padded intervals are covered.
     """
-    if len(boxes) <= 1 or step_s <= 0:
-        return boxes
+    if not boxes:
+        return []
 
     ordered = sorted(boxes, key=lambda b: b.timestamp_s)
-    # Deduplicate same timestamp by taking union box
     deduped: list[TrackedBox] = []
     for b in ordered:
         if deduped and abs(b.timestamp_s - deduped[-1].timestamp_s) < 1e-4:
@@ -141,12 +229,27 @@ def interpolate_tracked_boxes(
             deduped.append(b)
 
     result: list[TrackedBox] = []
+
+    if pad_start_s is not None and pad_start_s < deduped[0].timestamp_s - 1e-3:
+        first = deduped[0]
+        result.append(
+            TrackedBox(
+                timestamp_s=round(pad_start_s, 3),
+                x=first.x,
+                y=first.y,
+                w=first.w,
+                h=first.h,
+                confidence=first.confidence,
+                interpolated=True,
+            )
+        )
+
     for i in range(len(deduped) - 1):
         a = deduped[i]
         b = deduped[i + 1]
         result.append(a)
         dt = b.timestamp_s - a.timestamp_s
-        if dt <= step_s * 1.1:
+        if step_s <= 0 or dt <= step_s * 1.1:
             continue
         steps = int(dt // step_s)
         for s in range(1, steps):
@@ -173,4 +276,19 @@ def interpolate_tracked_boxes(
                 )
             )
     result.append(deduped[-1])
+
+    if pad_end_s is not None and pad_end_s > deduped[-1].timestamp_s + 1e-3:
+        last = deduped[-1]
+        result.append(
+            TrackedBox(
+                timestamp_s=round(pad_end_s, 3),
+                x=last.x,
+                y=last.y,
+                w=last.w,
+                h=last.h,
+                confidence=last.confidence,
+                interpolated=True,
+            )
+        )
+
     return result

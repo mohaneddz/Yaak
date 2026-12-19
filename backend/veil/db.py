@@ -16,6 +16,7 @@ from veil.models import (
     PolicyRecord,
     PolicyRule,
     ReviewStatus,
+    TimeInterval,
     TrackedBox,
 )
 
@@ -28,26 +29,34 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
     "nudity_explicit": PolicyRule(
         category="nudity_explicit",
         action=PolicyAction.BLUR_REGION,
+        uncertain_action=PolicyAction.MANUAL_REVIEW,
         min_confidence=0.35,
-        padding_s=0.15,
+        padding_s=0.25,
+        region_margin_pct=0.15,
+        region_margin_px=10,
         blur_strength=30,
     ),
     "nudity_partial": PolicyRule(
         category="nudity_partial",
         action=PolicyAction.MANUAL_REVIEW,
+        uncertain_action=PolicyAction.MANUAL_REVIEW,
         min_confidence=0.45,
-        padding_s=0.1,
+        padding_s=0.15,
+        region_margin_pct=0.12,
+        region_margin_px=8,
         blur_strength=25,
     ),
     "revealing_clothing": PolicyRule(
         category="revealing_clothing",
         action=PolicyAction.IGNORE,
+        uncertain_action=PolicyAction.IGNORE,
         min_confidence=0.5,
         padding_s=0.1,
     ),
     "profanity": PolicyRule(
         category="profanity",
         action=PolicyAction.MUTE_AUDIO,
+        uncertain_action=PolicyAction.MANUAL_REVIEW,
         min_confidence=0.5,
         padding_s=0.05,
         replacement_text="[REDACTED]",
@@ -55,8 +64,11 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
     "test_marker": PolicyRule(
         category="test_marker",
         action=PolicyAction.BLUR_REGION,
+        uncertain_action=PolicyAction.COVER_REGION,
         min_confidence=0.5,
-        padding_s=0.0,
+        padding_s=0.1,
+        region_margin_pct=0.1,
+        region_margin_px=6,
         blur_strength=25,
     ),
 }
@@ -76,6 +88,7 @@ CREATE TABLE IF NOT EXISTS media_items (
     video_codec TEXT,
     audio_codec TEXT,
     has_audio INTEGER NOT NULL,
+    audio_stream_count INTEGER NOT NULL DEFAULT 0,
     audio_sample_rate INTEGER,
     audio_channels INTEGER,
     subtitle_path TEXT,
@@ -97,6 +110,7 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
     event_count INTEGER NOT NULL DEFAULT 0,
     duration_ms REAL NOT NULL DEFAULT 0.0,
     frame_count INTEGER NOT NULL DEFAULT 0,
+    analyzed_intervals_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     FOREIGN KEY(media_id) REFERENCES media_items(id) ON DELETE CASCADE
 );
@@ -116,6 +130,8 @@ CREATE TABLE IF NOT EXISTS events (
     source_model TEXT NOT NULL,
     tracked_regions_json TEXT NOT NULL DEFAULT '[]',
     review_status TEXT NOT NULL DEFAULT 'pending',
+    uncertain INTEGER NOT NULL DEFAULT 0,
+    uncertainty_reason TEXT,
     metadata_json TEXT NOT NULL DEFAULT '{}',
     FOREIGN KEY(media_id) REFERENCES media_items(id) ON DELETE CASCADE,
     FOREIGN KEY(run_id) REFERENCES analysis_runs(id) ON DELETE CASCADE
@@ -131,6 +147,12 @@ CREATE TABLE IF NOT EXISTS policies (
     updated_at TEXT NOT NULL
 );
 """
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
 class Database:
@@ -157,7 +179,12 @@ class Database:
     def _init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
-            # Ensure default policy exists
+            # Safe additive migrations for existing v0.1 databases
+            _ensure_column(conn, "media_items", "audio_stream_count", "INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, "analysis_runs", "analyzed_intervals_json", "TEXT NOT NULL DEFAULT '[]'")
+            _ensure_column(conn, "events", "uncertain", "INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, "events", "uncertainty_reason", "TEXT")
+
             row = conn.execute("SELECT id FROM policies WHERE id = 'default'").fetchone()
             if row is None:
                 rules_payload = {k: v.model_dump() for k, v in DEFAULT_POLICY_RULES.items()}
@@ -174,13 +201,14 @@ class Database:
                 INSERT INTO media_items (
                     id, file_path, filename, fingerprint, file_size_bytes,
                     duration_s, width, height, fps, video_codec, audio_codec,
-                    has_audio, audio_sample_rate, audio_channels, subtitle_path,
+                    has_audio, audio_stream_count, audio_sample_rate, audio_channels, subtitle_path,
                     scene_boundaries_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     file_path = excluded.file_path,
                     subtitle_path = excluded.subtitle_path,
-                    scene_boundaries_json = excluded.scene_boundaries_json
+                    scene_boundaries_json = excluded.scene_boundaries_json,
+                    audio_stream_count = excluded.audio_stream_count
                 """,
                 (
                     item.id,
@@ -195,6 +223,7 @@ class Database:
                     item.video_codec,
                     item.audio_codec,
                     1 if item.has_audio else 0,
+                    item.audio_stream_count,
                     item.audio_sample_rate,
                     item.audio_channels,
                     item.subtitle_path,
@@ -218,6 +247,7 @@ class Database:
             video_codec=row["video_codec"],
             audio_codec=row["audio_codec"],
             has_audio=bool(row["has_audio"]),
+            audio_stream_count=int(row["audio_stream_count"] or (1 if row["has_audio"] else 0)),
             audio_sample_rate=row["audio_sample_rate"],
             audio_channels=row["audio_channels"],
             subtitle_path=row["subtitle_path"],
@@ -260,6 +290,7 @@ class Database:
 
     # --- Analysis Runs & Cache ---
     def _row_to_run(self, row: sqlite3.Row, cached: bool = False) -> AnalysisRunRecord:
+        raw_intervals = json.loads(row["analyzed_intervals_json"] or "[]")
         return AnalysisRunRecord(
             id=row["id"],
             media_id=row["media_id"],
@@ -273,6 +304,7 @@ class Database:
             event_count=row["event_count"],
             duration_ms=row["duration_ms"],
             frame_count=row["frame_count"],
+            analyzed_intervals=[TimeInterval(**iv) for iv in raw_intervals],
             created_at=row["created_at"],
         )
 
@@ -302,8 +334,8 @@ class Database:
                 INSERT INTO analysis_runs (
                     id, media_id, fingerprint, detector_id, model_version,
                     settings_hash, settings_json, status, event_count,
-                    duration_ms, frame_count, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    duration_ms, frame_count, analyzed_intervals_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run.id,
@@ -317,6 +349,7 @@ class Database:
                     run.event_count,
                     run.duration_ms,
                     run.frame_count,
+                    json.dumps([iv.model_dump() for iv in run.analyzed_intervals]),
                     run.created_at,
                 ),
             )
@@ -345,13 +378,14 @@ class Database:
             source_model=row["source_model"],
             tracked_regions=[TrackedBox(**b) for b in raw_regions],
             review_status=ReviewStatus(row["review_status"]),
+            uncertain=bool(row["uncertain"]),
+            uncertainty_reason=row["uncertainty_reason"],
             metadata=json.loads(row["metadata_json"] or "{}"),
         )
 
     def replace_events_for_detector(
         self, media_id: str, detector_source_model: str, new_events: list[EventRecord]
     ) -> None:
-        """Replace previous events from the same detector for a media item when re-running."""
         with self.connect() as conn:
             conn.execute(
                 "DELETE FROM events WHERE media_id = ? AND source_model = ?",
@@ -362,8 +396,9 @@ class Database:
                     """
                     INSERT INTO events (
                         id, media_id, run_id, category, raw_label, start_s, end_s,
-                        confidence, source_model, tracked_regions_json, review_status, metadata_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        confidence, source_model, tracked_regions_json, review_status,
+                        uncertain, uncertainty_reason, metadata_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ev.id,
@@ -377,32 +412,8 @@ class Database:
                         ev.source_model,
                         json.dumps([b.model_dump() for b in ev.tracked_regions]),
                         ev.review_status.value,
-                        json.dumps(ev.metadata),
-                    ),
-                )
-
-    def insert_events(self, events: list[EventRecord]) -> None:
-        with self.connect() as conn:
-            for ev in events:
-                conn.execute(
-                    """
-                    INSERT INTO events (
-                        id, media_id, run_id, category, raw_label, start_s, end_s,
-                        confidence, source_model, tracked_regions_json, review_status, metadata_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        ev.id,
-                        ev.media_id,
-                        ev.run_id,
-                        ev.category,
-                        ev.raw_label,
-                        ev.start_s,
-                        ev.end_s,
-                        ev.confidence,
-                        ev.source_model,
-                        json.dumps([b.model_dump() for b in ev.tracked_regions]),
-                        ev.review_status.value,
+                        1 if ev.uncertain else 0,
+                        ev.uncertainty_reason,
                         json.dumps(ev.metadata),
                     ),
                 )
@@ -440,6 +451,8 @@ class Database:
         new_status = review_status or ev.review_status
         new_start = start_s if start_s is not None else ev.start_s
         new_end = end_s if end_s is not None else ev.end_s
+        if new_end <= new_start:
+            raise ValueError("Event end_s must be strictly greater than start_s")
         new_cat = category if category is not None else ev.category
         with self.connect() as conn:
             conn.execute(

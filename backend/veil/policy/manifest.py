@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from veil.models import (
+    AnalysisRunRecord,
     AudioOperation,
+    CoverageReport,
     EditManifest,
     EventRecord,
     MediaItem,
@@ -42,33 +44,88 @@ def compute_keep_segments(duration_s: float, skip_intervals: list[TimeInterval])
     return keeps
 
 
+def compute_coverage_report(
+    media: MediaItem,
+    runs: list[AnalysisRunRecord],
+    events: list[EventRecord],
+) -> CoverageReport:
+    """
+    Compute analyzed vs. unanalyzed timeline intervals from recorded runs.
+    Never silently treats an unanalyzed range as safe.
+    """
+    raw_analyzed: list[TimeInterval] = []
+    for run in runs:
+        if run.status in ("completed", "cancelled"):
+            if run.analyzed_intervals:
+                raw_analyzed.extend(run.analyzed_intervals)
+            elif run.status == "completed":
+                raw_analyzed.append(TimeInterval(start_s=0.0, end_s=media.duration_s))
+
+    analyzed = merge_intervals(raw_analyzed)
+    unanalyzed = compute_keep_segments(media.duration_s, analyzed)
+    analyzed_dur = sum(iv.end_s - iv.start_s for iv in analyzed)
+    ratio = round(min(1.0, analyzed_dur / max(0.001, media.duration_s)), 4)
+    uncertain_ids = [
+        ev.id for ev in events if ev.uncertain and ev.review_status == ReviewStatus.PENDING
+    ]
+
+    return CoverageReport(
+        media_id=media.id,
+        duration_s=media.duration_s,
+        analyzed_intervals=analyzed,
+        unanalyzed_intervals=unanalyzed,
+        uncertain_event_ids=uncertain_ids,
+        analyzed_ratio=ratio,
+        fully_analyzed=(len(unanalyzed) == 0 and len(analyzed) > 0),
+    )
+
+
 def compile_edit_manifest(
     media: MediaItem,
     events: list[EventRecord],
     policy: PolicyRecord,
+    runs: list[AnalysisRunRecord] | None = None,
 ) -> EditManifest:
     """
     Compile detected events + user review state + policy rules into a deterministic,
     non-destructive EditManifest. Original media is never modified.
+
+    Handles uncertain events conservatively via rule.uncertain_action and records
+    unanalyzed intervals so gaps in coverage are always explicit.
     """
     visual_ops: list[VisualOperation] = []
     audio_ops: list[AudioOperation] = []
     subtitle_ops: list[SubtitleOperation] = []
     raw_skips: list[TimeInterval] = []
     manual_review_ids: list[str] = []
+    uncertain_ids: list[str] = []
 
     for ev in events:
         if ev.review_status == ReviewStatus.REJECTED:
             continue
 
         rule = policy.rules.get(ev.category)
-        if rule is None or rule.action == PolicyAction.IGNORE:
+        if rule is None:
             continue
 
         if ev.review_status == ReviewStatus.PENDING and not rule.include_pending:
             continue
 
-        if ev.review_status != ReviewStatus.CONFIRMED and ev.confidence < rule.min_confidence:
+        is_uncertain_active = ev.uncertain and ev.review_status == ReviewStatus.PENDING
+        if is_uncertain_active:
+            uncertain_ids.append(ev.id)
+            action = rule.uncertain_action
+        else:
+            if ev.review_status != ReviewStatus.CONFIRMED and ev.confidence < rule.min_confidence:
+                # Below threshold: route to uncertain_action conservatively instead of silently ignoring
+                if rule.uncertain_action == PolicyAction.IGNORE:
+                    continue
+                uncertain_ids.append(ev.id)
+                action = rule.uncertain_action
+            else:
+                action = rule.action
+
+        if action == PolicyAction.IGNORE:
             continue
 
         start_s = round(max(0.0, ev.start_s - rule.padding_s), 3)
@@ -76,13 +133,18 @@ def compile_edit_manifest(
         if end_s <= start_s:
             continue
 
-        action = rule.action
         if action == PolicyAction.MANUAL_REVIEW:
             if ev.review_status == ReviewStatus.PENDING:
                 manual_review_ids.append(ev.id)
             continue
 
-        if action in (PolicyAction.BLUR_REGION, PolicyAction.COVER_REGION, PolicyAction.OBSCURE_FRAME):
+        if action in (
+            PolicyAction.BLUR_REGION,
+            PolicyAction.COVER_REGION,
+            PolicyAction.OBSCURE_FRAME,
+            PolicyAction.COVER_FRAME,
+        ):
+            is_full_frame = action in (PolicyAction.OBSCURE_FRAME, PolicyAction.COVER_FRAME)
             visual_ops.append(
                 VisualOperation(
                     event_id=ev.id,
@@ -92,7 +154,9 @@ def compile_edit_manifest(
                     end_s=end_s,
                     blur_strength=rule.blur_strength,
                     cover_color=rule.cover_color,
-                    regions=ev.tracked_regions if action != PolicyAction.OBSCURE_FRAME else [],
+                    region_margin_pct=rule.region_margin_pct,
+                    region_margin_px=rule.region_margin_px,
+                    regions=[] if is_full_frame else ev.tracked_regions,
                 )
             )
         elif action in (PolicyAction.MUTE_AUDIO, PolicyAction.BLEEP_AUDIO):
@@ -126,6 +190,11 @@ def compile_edit_manifest(
     keep_segments = compute_keep_segments(media.duration_s, skip_intervals)
     expected_duration = round(sum(seg.end_s - seg.start_s for seg in keep_segments), 3)
 
+    unanalyzed: list[TimeInterval] = []
+    if runs is not None:
+        cov = compute_coverage_report(media, runs, events)
+        unanalyzed = cov.unanalyzed_intervals
+
     return EditManifest(
         media_id=media.id,
         source_path=media.file_path,
@@ -139,5 +208,7 @@ def compile_edit_manifest(
         skip_intervals=skip_intervals,
         keep_segments=keep_segments,
         manual_review_event_ids=manual_review_ids,
+        uncertain_event_ids=sorted(set(uncertain_ids)),
+        unanalyzed_intervals=unanalyzed,
         expected_output_duration_s=expected_duration,
     )

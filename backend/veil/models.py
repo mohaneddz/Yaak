@@ -16,6 +16,7 @@ class PolicyAction(str, Enum):
     BLUR_REGION = "blur_region"
     COVER_REGION = "cover_region"
     OBSCURE_FRAME = "obscure_frame"
+    COVER_FRAME = "cover_frame"
     MUTE_AUDIO = "mute_audio"
     BLEEP_AUDIO = "bleep_audio"
     REPLACE_SUBTITLE = "replace_subtitle"
@@ -28,6 +29,11 @@ class CapabilityStatus(str, Enum):
     EXPERIMENTAL = "experimental"
     VERIFICATION = "verification"
     PLANNED = "planned"
+
+
+class TimeInterval(BaseModel):
+    start_s: float
+    end_s: float
 
 
 class TrackedBox(BaseModel):
@@ -53,6 +59,7 @@ class MediaItem(BaseModel):
     video_codec: str | None = None
     audio_codec: str | None = None
     has_audio: bool = False
+    audio_stream_count: int = 0
     audio_sample_rate: int | None = None
     audio_channels: int | None = None
     subtitle_path: str | None = None
@@ -78,6 +85,8 @@ class EventRecord(BaseModel):
     source_model: str
     tracked_regions: list[TrackedBox] = Field(default_factory=list)
     review_status: ReviewStatus = ReviewStatus.PENDING
+    uncertain: bool = False
+    uncertainty_reason: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -96,30 +105,49 @@ class AnalysisRunRecord(BaseModel):
     model_version: str
     settings_hash: str
     settings: dict[str, Any]
-    status: str
+    status: str  # completed | cancelled | failed
     cached: bool = False
     event_count: int = 0
     duration_ms: float = 0.0
     frame_count: int = 0
+    analyzed_intervals: list[TimeInterval] = Field(default_factory=list)
     created_at: str
+
+
+class CoverageReport(BaseModel):
+    media_id: str
+    duration_s: float
+    analyzed_intervals: list[TimeInterval] = Field(default_factory=list)
+    unanalyzed_intervals: list[TimeInterval] = Field(default_factory=list)
+    uncertain_event_ids: list[str] = Field(default_factory=list)
+    analyzed_ratio: float = 0.0
+    fully_analyzed: bool = False
 
 
 class AnalysisRequest(BaseModel):
     detector_ids: list[str] = Field(default_factory=lambda: ["nudenet_320n", "subtitle_profanity"])
     sample_fps: float = Field(default=2.0, gt=0.0, le=30.0)
     min_confidence: float = Field(default=0.35, ge=0.05, le=1.0)
+    uncertain_min_confidence: float = Field(default=0.22, ge=0.05, le=1.0)
     max_gap_s: float = Field(default=1.0, ge=0.0, le=10.0)
-    pad_s: float = Field(default=0.15, ge=0.0, le=5.0)
+    pad_s: float = Field(default=0.25, ge=0.0, le=5.0)
+    region_margin_pct: float = Field(default=0.12, ge=0.0, le=1.0)
+    region_margin_px: int = Field(default=8, ge=0, le=200)
     respect_scene_boundaries: bool = True
     force_rerun: bool = False
     profanity_terms: list[str] | None = None
+    whisper_model_size: str = "tiny.en"
+    job_id: str | None = None
 
 
 class PolicyRule(BaseModel):
     category: str
     action: PolicyAction = PolicyAction.MANUAL_REVIEW
+    uncertain_action: PolicyAction = PolicyAction.MANUAL_REVIEW
     min_confidence: float = Field(default=0.4, ge=0.0, le=1.0)
-    padding_s: float = Field(default=0.1, ge=0.0, le=5.0)
+    padding_s: float = Field(default=0.15, ge=0.0, le=5.0)
+    region_margin_pct: float = Field(default=0.12, ge=0.0, le=1.0)
+    region_margin_px: int = Field(default=8, ge=0, le=200)
     blur_strength: int = Field(default=25, ge=3, le=100)
     cover_color: str = "black"
     bleep_freq_hz: int = Field(default=1000, ge=200, le=4000)
@@ -142,11 +170,13 @@ class PolicyUpdateRequest(BaseModel):
 class VisualOperation(BaseModel):
     event_id: str
     category: str
-    action: PolicyAction  # blur_region | cover_region | obscure_frame
+    action: PolicyAction  # blur_region | cover_region | obscure_frame | cover_frame
     start_s: float
     end_s: float
     blur_strength: int = 25
     cover_color: str = "black"
+    region_margin_pct: float = 0.0
+    region_margin_px: int = 0
     regions: list[TrackedBox] = Field(default_factory=list)
 
 
@@ -168,13 +198,8 @@ class SubtitleOperation(BaseModel):
     replacement_text: str = "[REDACTED]"
 
 
-class TimeInterval(BaseModel):
-    start_s: float
-    end_s: float
-
-
 class EditManifest(BaseModel):
-    manifest_version: str = "1.0"
+    manifest_version: str = "1.1"
     media_id: str
     source_path: str
     source_fingerprint: str
@@ -187,6 +212,8 @@ class EditManifest(BaseModel):
     skip_intervals: list[TimeInterval] = Field(default_factory=list)
     keep_segments: list[TimeInterval] = Field(default_factory=list)
     manual_review_event_ids: list[str] = Field(default_factory=list)
+    uncertain_event_ids: list[str] = Field(default_factory=list)
+    unanalyzed_intervals: list[TimeInterval] = Field(default_factory=list)
     expected_output_duration_s: float
 
 
@@ -194,6 +221,8 @@ class ExportRequest(BaseModel):
     policy_id: str = "default"
     output_filename: str | None = None
     burn_subtitles: bool = False
+    prefer_nvenc: bool = False
+    job_id: str | None = None
 
 
 class ExportResult(BaseModel):
@@ -208,6 +237,7 @@ class ExportResult(BaseModel):
     actual_audio_duration_s: float | None = None
     av_sync_drift_ms: float | None = None
     render_time_s: float
+    render_mode: str = "ffmpeg_filtergraph"
     manifest: EditManifest
 
 

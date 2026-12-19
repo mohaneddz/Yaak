@@ -22,6 +22,7 @@ class ProbeResult:
     has_audio: bool
     audio_sample_rate: int | None
     audio_channels: int | None
+    audio_stream_count: int = 0
     video_duration_s: float | None = None
     audio_duration_s: float | None = None
 
@@ -83,10 +84,16 @@ def probe_media(path: str | Path) -> ProbeResult:
     fmt = data.get("format", {})
 
     v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
-    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    a_streams = [s for s in streams if s.get("codec_type") == "audio"]
+    a_stream = a_streams[0] if a_streams else None
 
     if v_stream is None:
         raise ValueError(f"No video stream found in {file_path}")
+
+    width = int(v_stream.get("width", 0))
+    height = int(v_stream.get("height", 0))
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Malformed video stream dimensions ({width}x{height}) in {file_path}")
 
     fmt_duration = float(fmt.get("duration") or 0.0)
     v_duration = float(v_stream["duration"]) if v_stream.get("duration") else fmt_duration
@@ -107,6 +114,7 @@ def probe_media(path: str | Path) -> ProbeResult:
         video_codec=v_stream.get("codec_name"),
         audio_codec=a_stream.get("codec_name") if a_stream else None,
         has_audio=a_stream is not None,
+        audio_stream_count=len(a_streams),
         audio_sample_rate=int(a_stream["sample_rate"]) if (a_stream and a_stream.get("sample_rate")) else None,
         audio_channels=int(a_stream["channels"]) if (a_stream and a_stream.get("channels")) else None,
         video_duration_s=v_duration,
