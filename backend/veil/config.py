@@ -10,6 +10,7 @@ PROJECT_ROOT = BACKEND_DIR.parent
 DATA_DIR = Path(os.environ.get("VEIL_DATA_DIR", PROJECT_ROOT / "data"))
 DB_PATH = Path(os.environ.get("VEIL_DB_PATH", DATA_DIR / "veil.db"))
 THUMBNAIL_DIR = DATA_DIR / "thumbnails"
+FILTERED_CACHE_DIR = DATA_DIR / "filtered_cache"
 EXPORT_DIR = Path(os.environ.get("VEIL_EXPORT_DIR", PROJECT_ROOT / "exports"))
 FIXTURES_DIR = PROJECT_ROOT / "fixtures"
 
@@ -20,4 +21,5 @@ API_PORT = int(os.environ.get("VEIL_PORT", "8765"))
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     THUMBNAIL_DIR.mkdir(parents=True, exist_ok=True)
+    FILTERED_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)

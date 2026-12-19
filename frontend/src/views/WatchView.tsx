@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { ShieldCheck } from "lucide-react";
+import { api } from "../api";
 import { CinemaViewport } from "../components/CinemaViewport";
 import type { CoverageReport, EditManifest, EventRecord, MediaItem, PolicyRecord } from "../types";
 
@@ -35,6 +37,51 @@ export const WatchView: React.FC<WatchViewProps> = ({
   onJumpNextEvent,
   onOpenMediaModal,
 }) => {
+  const [strictMode, setStrictMode] = useState(false);
+  const [strictReady, setStrictReady] = useState(false);
+  const [strictHash, setStrictHash] = useState("");
+  const [preparing, setPreparing] = useState(false);
+  const [prepError, setPrepError] = useState<string | null>(null);
+
+  const manifestSig = manifest
+    ? `${manifest.policy_id}:${manifest.visual_ops.length}:${manifest.audio_ops.length}:${manifest.skip_intervals.length}`
+    : "";
+
+  useEffect(() => {
+    if (!media) return;
+    let cancelled = false;
+    api
+      .filteredStatus(media.id, activePolicyId)
+      .then((res) => {
+        if (!cancelled) {
+          setStrictReady(res.ready);
+          setStrictHash(res.manifest_hash);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setStrictReady(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [media, activePolicyId, manifestSig]);
+
+  const handlePrepareStrict = async () => {
+    if (!media) return;
+    setPreparing(true);
+    setPrepError(null);
+    try {
+      const res = await api.prepareFiltered(media.id, activePolicyId);
+      setStrictReady(res.ready);
+      setStrictHash(res.manifest_hash);
+      setStrictMode(true);
+    } catch (err) {
+      setPrepError(err instanceof Error ? err.message : "Failed to prepare strict filtered copy");
+    } finally {
+      setPreparing(false);
+    }
+  };
+
   if (!media) {
     return (
       <div className="watch-stage">
@@ -43,7 +90,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
             Nothing loaded for viewing
           </h2>
           <p className="muted" style={{ margin: "0 0 18px" }}>
-            Open a local video or select one from your Library to watch with live profile filtering.
+            Open a local video or select one from your Library to watch with live or strict
+            pre-rendered filtering.
           </p>
           <button className="btn-lilac" onClick={onOpenMediaModal}>
             Open Media…
@@ -52,6 +100,11 @@ export const WatchView: React.FC<WatchViewProps> = ({
       </div>
     );
   }
+
+  const strictStreamUrl =
+    strictMode && strictReady
+      ? api.filteredStreamUrl(media.id, activePolicyId, strictHash)
+      : null;
 
   return (
     <div className="watch-stage">
@@ -62,15 +115,36 @@ export const WatchView: React.FC<WatchViewProps> = ({
               {media.filename}
             </div>
             <div className="muted" style={{ fontSize: 12 }}>
-              Live filtered playback — visual masks, audio muting, and interval skips follow the
-              active profile.
+              {strictStreamUrl
+                ? "Strict Viewing Mode — masks, audio edits, and cuts are baked into a cached filtered stream."
+                : "Live Overlay Mode — 60 Hz mask/mute sync with seek curtain. Switch to Strict Mode for zero-leak baked playback."}
             </div>
           </div>
 
-          <div className="row">
-            <span className="muted" style={{ fontSize: 12 }}>
-              Profile
-            </span>
+          <div className="row" style={{ gap: 10 }}>
+            <div className="segmented" role="group" aria-label="Playback filtering mode">
+              <button
+                className={!strictMode ? "active" : ""}
+                onClick={() => setStrictMode(false)}
+              >
+                Live Overlay
+              </button>
+              <button
+                className={strictMode ? "active" : ""}
+                onClick={() => {
+                  if (strictReady) setStrictMode(true);
+                  else handlePrepareStrict();
+                }}
+                disabled={preparing}
+                title="Plays a cached pre-rendered filtered MP4 where transient seek/overlay leaks are impossible"
+              >
+                <span className="row" style={{ gap: 5 }}>
+                  <ShieldCheck size={12} />
+                  {preparing ? "Preparing…" : strictReady ? "Strict (Cached)" : "Strict (Render)"}
+                </span>
+              </button>
+            </div>
+
             <select
               value={activePolicyId}
               onChange={(e) => onSelectPolicy(e.target.value)}
@@ -85,6 +159,12 @@ export const WatchView: React.FC<WatchViewProps> = ({
           </div>
         </div>
 
+        {prepError && (
+          <div className="banner-error" style={{ borderRadius: 6, margin: "0 20px" }}>
+            <span>{prepError}</span>
+          </div>
+        )}
+
         <CinemaViewport
           media={media}
           currentTimeS={currentTimeS}
@@ -93,6 +173,7 @@ export const WatchView: React.FC<WatchViewProps> = ({
           coverage={coverage}
           safePreview={safePreview}
           enforceSafeUnanalyzed={true}
+          strictStreamUrl={strictStreamUrl}
           onToggleSafePreview={onToggleSafePreview}
           onTimeUpdate={onTimeUpdate}
           onJumpPrevEvent={onJumpPrevEvent}

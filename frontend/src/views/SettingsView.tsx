@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, ShieldCheck } from "lucide-react";
-import type { AnalysisMode, DetectorInfo } from "../types";
+import { api } from "../api";
+import type { AnalysisMode, DetectorInfo, SystemDiagnostics } from "../types";
 
 export interface AnalysisSettings {
   detectorIds: string[];
@@ -15,12 +16,22 @@ export interface AnalysisSettings {
 }
 
 const MODE_DESCRIPTIONS: Record<AnalysisMode, string> = {
-  fast: "1 fps with non-reference B-frame skipping, no 2nd-pass refinement. Fastest triage; may miss <0.5s flashes.",
+  fast: "1 fps with non-reference B-frame skipping, no refinement. Fastest triage; may miss <0.5s flashes.",
   balanced:
-    "2 fps with non-reference B-frame skipping + 4 fps full-decode refinement around detected/uncertain intervals and adjacent scene cuts.",
+    "2 fps with non-reference B-frame skipping + 4 fps full-decode refinement around detected/uncertain intervals.",
   thorough:
-    "Full decode (zero skipped B-frames) + 6 fps edge refinement. Highest recall for short flashes; slowest decode.",
+    "Recommended default — 2 fps full decode (zero skipped B-frames) + 6 fps edge refinement. Minimal extra cost on HEVC with NVDEC.",
+  high_frequency:
+    "4 fps full decode (250 ms grid) + 8 fps refinement. Catches 250–400 ms flashes across all phase offsets (~2× compute cost).",
   custom: "Manual sample rate override with full decode.",
+};
+
+const MODE_LABELS: Record<AnalysisMode, string> = {
+  fast: "Fast",
+  balanced: "Balanced",
+  thorough: "Thorough (Recommended)",
+  high_frequency: "High-Freq (4 fps)",
+  custom: "Custom",
 };
 
 interface SettingsViewProps {
@@ -37,6 +48,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeSettings,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [diag, setDiag] = useState<SystemDiagnostics | null>(null);
+
+  useEffect(() => {
+    api.diagnostics().then(setDiag).catch(() => {});
+  }, []);
 
   const toggleDetector = (id: string, checked: boolean) => {
     const next = checked
@@ -153,19 +169,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h2>
 
             <div className="segmented" role="group" aria-label="Analysis mode">
-              {(["fast", "balanced", "thorough"] as AnalysisMode[]).map((m) => (
+              {(["fast", "balanced", "thorough", "high_frequency"] as AnalysisMode[]).map((m) => (
                 <button
                   key={m}
                   className={settings.analysisMode === m ? "active" : ""}
                   onClick={() =>
                     onChangeSettings({
                       analysisMode: m,
-                      sampleFps: m === "fast" ? 1 : 2,
+                      sampleFps: m === "fast" ? 1 : m === "high_frequency" ? 4 : 2,
                     })
                   }
-                  style={{ textTransform: "capitalize" }}
                 >
-                  {m}
+                  {MODE_LABELS[m]}
                 </button>
               ))}
             </div>
@@ -282,6 +297,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </label>
           </div>
         </section>
+
+        {/* System Diagnostics */}
+        {diag && (
+          <section className="surface-block stack" style={{ gap: 10 }}>
+            <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
+              Local Environment & Dependency Checks
+            </h2>
+            <div className="stack" style={{ gap: 6 }}>
+              {diag.checks.map((c) => (
+                <div
+                  key={c.name}
+                  className="row"
+                  style={{
+                    justifyContent: "space-between",
+                    padding: "6px 0",
+                    borderBottom: "1px solid rgba(37, 32, 48, 0.55)",
+                  }}
+                >
+                  <span className="status-dot-label">
+                    <span className={c.ok ? "dot-sage" : "dot-amber"} />
+                    <strong className="mono">{c.name}</strong>
+                  </span>
+                  <span className="mono muted" style={{ fontSize: 11.5 }}>
+                    {c.detail}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

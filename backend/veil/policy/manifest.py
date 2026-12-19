@@ -50,12 +50,24 @@ def compute_coverage_report(
     events: list[EventRecord],
 ) -> CoverageReport:
     """
-    Compute analyzed vs. unanalyzed timeline intervals from recorded runs.
-    Never silently treats an unanalyzed range as safe.
+    Compute analyzed vs. unanalyzed timeline intervals from recorded runs, along with
+    honest provenance (which detectors/modes/sample rates actually ran).
+    Never implies perfect detection or treats unanalyzed ranges as safe.
     """
     raw_analyzed: list[TimeInterval] = []
+    detectors_used: set[str] = set()
+    modes_used: set[str] = set()
+    max_fps: float | None = None
+
     for run in runs:
         if run.status in ("completed", "cancelled"):
+            detectors_used.add(run.detector_id)
+            mode_val = run.settings.get("analysis_mode")
+            if isinstance(mode_val, str):
+                modes_used.add(mode_val)
+            fps_val = run.settings.get("sample_fps")
+            if isinstance(fps_val, (int, float)):
+                max_fps = max(max_fps or 0.0, float(fps_val))
             if run.analyzed_intervals:
                 raw_analyzed.extend(run.analyzed_intervals)
             elif run.status == "completed":
@@ -65,9 +77,29 @@ def compute_coverage_report(
     unanalyzed = compute_keep_segments(media.duration_s, analyzed)
     analyzed_dur = sum(iv.end_s - iv.start_s for iv in analyzed)
     ratio = round(min(1.0, analyzed_dur / max(0.001, media.duration_s)), 4)
+    fully_scanned = len(unanalyzed) == 0 and len(analyzed) > 0
     uncertain_ids = [
         ev.id for ev in events if ev.uncertain and ev.review_status == ReviewStatus.PENDING
     ]
+
+    det_list = sorted(detectors_used)
+    mode_list = sorted(modes_used)
+    if not analyzed:
+        summary = "Not yet scanned — unverified"
+    else:
+        pct = int(round(ratio * 100))
+        detail_parts: list[str] = []
+        if mode_list:
+            detail_parts.append("/".join(mode_list))
+        if max_fps is not None:
+            detail_parts.append(f"{max_fps:g} fps")
+        elif det_list:
+            detail_parts.append("subtitles/audio only")
+        meta_str = f" ({' · '.join(detail_parts)})" if detail_parts else ""
+        if fully_scanned:
+            summary = f"Scanned {pct}%{meta_str} — sampled, not guaranteed"
+        else:
+            summary = f"Partially scanned {pct}%{meta_str} — {len(unanalyzed)} unverified gap(s)"
 
     return CoverageReport(
         media_id=media.id,
@@ -76,7 +108,11 @@ def compute_coverage_report(
         unanalyzed_intervals=unanalyzed,
         uncertain_event_ids=uncertain_ids,
         analyzed_ratio=ratio,
-        fully_analyzed=(len(unanalyzed) == 0 and len(analyzed) > 0),
+        fully_analyzed=fully_scanned,
+        detectors_used=det_list,
+        modes_used=mode_list,
+        max_sample_fps=max_fps,
+        coverage_summary=summary,
     )
 
 

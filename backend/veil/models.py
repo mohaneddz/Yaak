@@ -35,6 +35,7 @@ class AnalysisMode(str, Enum):
     FAST = "fast"
     BALANCED = "balanced"
     THOROUGH = "thorough"
+    HIGH_FREQUENCY = "high_frequency"
     CUSTOM = "custom"
 
 
@@ -131,11 +132,15 @@ class CoverageReport(BaseModel):
     uncertain_event_ids: list[str] = Field(default_factory=list)
     analyzed_ratio: float = 0.0
     fully_analyzed: bool = False
+    detectors_used: list[str] = Field(default_factory=list)
+    modes_used: list[str] = Field(default_factory=list)
+    max_sample_fps: float | None = None
+    coverage_summary: str = "Not yet scanned — unverified"
 
 
 class AnalysisRequest(BaseModel):
     detector_ids: list[str] = Field(default_factory=lambda: ["nudenet_320n", "subtitle_profanity"])
-    analysis_mode: AnalysisMode = AnalysisMode.BALANCED
+    analysis_mode: AnalysisMode = AnalysisMode.THOROUGH
     sample_fps: float | None = Field(default=None, gt=0.0, le=30.0)
     skip_frame_noref: bool | None = None
     adaptive_refine: bool | None = None

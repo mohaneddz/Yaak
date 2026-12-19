@@ -14,7 +14,7 @@ export type PolicyAction =
 
 export type CapabilityStatus = "implemented" | "experimental" | "verification" | "planned";
 
-export type AnalysisMode = "fast" | "balanced" | "thorough" | "custom";
+export type AnalysisMode = "fast" | "balanced" | "thorough" | "high_frequency" | "custom";
 
 export interface TimeInterval {
   start_s: number;
@@ -95,6 +95,19 @@ export interface CoverageReport {
   uncertain_event_ids: string[];
   analyzed_ratio: number;
   fully_analyzed: boolean;
+  detectors_used: string[];
+  modes_used: string[];
+  max_sample_fps: number | null;
+  coverage_summary: string;
+}
+
+export interface SystemDiagnostics {
+  version: string;
+  python_version: string;
+  platform: string;
+  all_required_ok: boolean;
+  checks: Array<{ name: string; ok: boolean; detail: string }>;
+  paths: { data_dir: string; filtered_cache_dir: string; export_dir: string };
 }
 
 export interface PolicyRule {

@@ -50,6 +50,7 @@ MODE_PRESETS: dict[AnalysisMode, tuple[float, bool, bool, float]] = {
     AnalysisMode.FAST: (1.0, True, False, 4.0),
     AnalysisMode.BALANCED: (2.0, True, True, 4.0),
     AnalysisMode.THOROUGH: (2.0, False, True, 6.0),
+    AnalysisMode.HIGH_FREQUENCY: (4.0, False, True, 8.0),
     AnalysisMode.CUSTOM: (2.0, False, False, 4.0),
 }
 

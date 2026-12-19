@@ -56,7 +56,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             {mediaList.map((item) => {
               const cov = coverageMap[item.id];
               const isAnalyzed = cov?.fully_analyzed ?? false;
-              const ratio = cov ? Math.round(cov.analyzed_ratio * 100) : 0;
 
               return (
                 <div
@@ -116,14 +115,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       )}
                     </div>
 
-                    <div className="status-dot-label">
+                    <div className="status-dot-label" title={cov?.coverage_summary ?? "Not yet scanned"}>
                       <span className={isAnalyzed ? "dot-sage" : "dot-amber"} />
                       <span>
-                        {isAnalyzed
-                          ? "Analyzed"
-                          : ratio > 0
-                            ? `Partial (${ratio}% analyzed)`
-                            : "Unanalyzed — not verified safe"}
+                        {cov?.coverage_summary ?? "Not yet scanned — unverified"}
                       </span>
                     </div>
 

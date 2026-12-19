@@ -90,13 +90,9 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
             </span>
           </button>
 
-          <span className="status-dot-label">
+          <span className="status-dot-label" title="Coverage reflects sampled scan progress, not a guarantee of zero missed frames">
             <span className={coverage?.fully_analyzed ? "dot-sage" : "dot-amber"} />
-            {coverage?.fully_analyzed
-              ? "100% analyzed"
-              : coverage
-                ? `${Math.round(coverage.analyzed_ratio * 100)}% analyzed (${coverage.unanalyzed_intervals.length} unanalyzed)`
-                : "Not yet analyzed"}
+            {coverage?.coverage_summary ?? "Not yet scanned — unverified"}
           </span>
 
           {uncertainCount > 0 && (

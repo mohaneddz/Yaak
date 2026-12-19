@@ -11,10 +11,27 @@ import type {
   PolicyRecord,
   PolicyRule,
   ReviewStatus,
+  SystemDiagnostics,
 } from "./types";
 
+function getApiOrigin(): string {
+  // In Tauri desktop production build (tauri://localhost), talk directly to local loopback backend
+  if (typeof window !== "undefined") {
+    const injected = (window as unknown as { __VEIL_API_ORIGIN__?: string }).__VEIL_API_ORIGIN__;
+    if (injected) return injected;
+    if (window.location.protocol === "tauri:" || window.location.hostname === "tauri.localhost") {
+      return "http://127.0.0.1:8765";
+    }
+  }
+  return "";
+}
+
+function apiUrl(path: string): string {
+  return `${getApiOrigin()}${path}`;
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     headers: { "Content-Type": "application/json" },
     ...init,
   });
@@ -33,6 +50,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => apiFetch<{ status: string; version: string; local_only: boolean }>("/api/health"),
+  diagnostics: () => apiFetch<SystemDiagnostics>("/api/system/diagnostics"),
   pickLocalFile: (kind: "video" | "subtitle") =>
     apiFetch<{ path: string | null; cancelled: boolean }>(
       `/api/system/pick-file?kind=${encodeURIComponent(kind)}`,
@@ -98,19 +116,35 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ policy_id: policyId, job_id: jobId }),
     }),
+  filteredStatus: (mediaId: string, policyId = "default") =>
+    apiFetch<{ ready: boolean; manifest_hash: string; size_bytes: number; unanalyzed_count: number }>(
+      `/api/media/${mediaId}/filtered-status?policy_id=${encodeURIComponent(policyId)}`,
+    ),
+  prepareFiltered: (mediaId: string, policyId = "default", jobId?: string) => {
+    const params = new URLSearchParams({ policy_id: policyId });
+    if (jobId) params.set("job_id", jobId);
+    return apiFetch<{ ready: boolean; cached: boolean; manifest_hash: string; render_time_s: number }>(
+      `/api/media/${mediaId}/prepare-filtered?${params.toString()}`,
+      { method: "POST" },
+    );
+  },
+  filteredStreamUrl: (mediaId: string, policyId = "default", manifestHash = "") =>
+    apiUrl(
+      `/api/media/${mediaId}/filtered-stream?policy_id=${encodeURIComponent(policyId)}&v=${encodeURIComponent(manifestHash)}`,
+    ),
   previewUrl: (mediaId: string, timestampS: number, safe: boolean, eventId?: string) => {
     const params = new URLSearchParams({
       t: timestampS.toFixed(3),
       safe: safe ? "true" : "false",
     });
     if (eventId) params.set("event_id", eventId);
-    return `/api/media/${mediaId}/preview?${params.toString()}`;
+    return apiUrl(`/api/media/${mediaId}/preview?${params.toString()}`);
   },
   streamUrl: (mediaId: string, startS = 0, audioStream = 0) => {
     const params = new URLSearchParams();
     if (startS > 0.05) params.set("start", startS.toFixed(3));
     if (audioStream > 0) params.set("audio_stream", String(audioStream));
     const q = params.toString();
-    return q ? `/api/media/${mediaId}/stream?${q}` : `/api/media/${mediaId}/stream`;
+    return apiUrl(q ? `/api/media/${mediaId}/stream?${q}` : `/api/media/${mediaId}/stream`);
   },
 };

@@ -58,7 +58,7 @@ export default function App() {
 
   const [analysisSettings, setAnalysisSettings] = useState<AnalysisSettings>({
     detectorIds: ["nudenet_320n", "subtitle_profanity"],
-    analysisMode: "balanced",
+    analysisMode: "thorough",
     sampleFps: 2,
     minConfidence: 0.35,
     maxGapS: 1.0,

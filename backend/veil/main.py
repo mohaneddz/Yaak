@@ -14,7 +14,9 @@ from veil.config import API_HOST, API_PORT, ensure_dirs
 from veil.db import Database, utc_now
 from veil.detectors.registry import list_all_detectors
 from veil.detectors.scene_detect import detect_scene_boundaries
+from veil.diagnostics import collect_system_diagnostics
 from veil.export.renderer import render_filtered_export
+from veil.export.strict_cache import get_cached_filtered_path, prepare_cached_filtered_media
 from veil.jobs import job_registry
 from veil.media.probe import probe_media
 from veil.media.thumbnails import extract_preview_frame
@@ -90,6 +92,11 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     @app.get("/api/detectors")
     def get_detectors():
         return {"detectors": [d.model_dump() for d in list_all_detectors()]}
+
+    @app.get("/api/system/diagnostics")
+    def system_diagnostics(x_veil_token: str | None = Header(default=None)) -> dict:
+        _check_token(x_veil_token)
+        return collect_system_diagnostics()
 
     @app.post("/api/system/pick-file")
     def pick_local_file(
@@ -265,6 +272,117 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return Response(content=jpg, media_type="image/jpeg")
+
+    def _serve_range_file(file_path: Path, request: Request, media_type: str):
+        file_size = file_path.stat().st_size
+        range_header = request.headers.get("range")
+        if not range_header or not range_header.startswith("bytes="):
+            return FileResponse(str(file_path), media_type=media_type)
+
+        byte_range = range_header.replace("bytes=", "").split(",")[0].strip()
+        start_str, _, end_str = byte_range.partition("-")
+        r_start = int(start_str) if start_str else 0
+        r_end = int(end_str) if end_str else min(r_start + 1024 * 1024 - 1, file_size - 1)
+        r_start = max(0, min(r_start, file_size - 1))
+        r_end = max(r_start, min(r_end, file_size - 1))
+        chunk_len = r_end - r_start + 1
+
+        def _iter_file():
+            with file_path.open("rb") as f:
+                f.seek(r_start)
+                remaining = chunk_len
+                while remaining > 0:
+                    data = f.read(min(65536, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        return StreamingResponse(
+            _iter_file(),
+            status_code=206,
+            media_type=media_type,
+            headers={
+                "Content-Range": f"bytes {r_start}-{r_end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(chunk_len),
+            },
+        )
+
+    @app.get("/api/media/{media_id}/filtered-status")
+    def filtered_status(
+        media_id: str,
+        policy_id: str = Query(default="default"),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        policy = database.get_policy(policy_id)
+        if not policy:
+            raise HTTPException(status_code=404, detail="Policy not found")
+        events = database.list_events(media_id)
+        runs = database.list_runs_for_media(media_id)
+        manifest = compile_edit_manifest(item, events, policy, runs=runs)
+        cached_path, mhash = get_cached_filtered_path(item, manifest)
+        ready = cached_path.exists() and cached_path.stat().st_size > 1024
+        return {
+            "ready": ready,
+            "manifest_hash": mhash,
+            "size_bytes": cached_path.stat().st_size if ready else 0,
+            "unanalyzed_count": len(manifest.unanalyzed_intervals),
+        }
+
+    @app.post("/api/media/{media_id}/prepare-filtered")
+    def prepare_filtered(
+        media_id: str,
+        policy_id: str = Query(default="default"),
+        job_id: str | None = Query(default=None),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        policy = database.get_policy(policy_id)
+        if not policy:
+            raise HTTPException(status_code=404, detail="Policy not found")
+        events = database.list_events(media_id)
+        runs = database.list_runs_for_media(media_id)
+        manifest = compile_edit_manifest(item, events, policy, runs=runs)
+        job = job_registry.start_job("strict_cache", job_id=job_id, stage="Rendering strict filtered playback copy…")
+        try:
+            res = prepare_cached_filtered_media(item, manifest, cancel_event=job.cancel_event)
+            job_registry.finish_job(job.job_id, "completed")
+            return res
+        except Exception as exc:
+            status = "cancelled" if job.cancel_event.is_set() else "failed"
+            job_registry.finish_job(job.job_id, status, str(exc))
+            raise HTTPException(status_code=499 if status == "cancelled" else 500, detail=str(exc)) from exc
+
+    @app.get("/api/media/{media_id}/filtered-stream")
+    def stream_filtered_media(
+        media_id: str,
+        request: Request,
+        policy_id: str = Query(default="default"),
+        x_veil_token: str | None = Header(default=None),
+    ):
+        """Stream a pre-rendered, cached filtered MP4 (Strict Viewing Mode)."""
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        policy = database.get_policy(policy_id)
+        if not policy:
+            raise HTTPException(status_code=404, detail="Policy not found")
+        events = database.list_events(media_id)
+        runs = database.list_runs_for_media(media_id)
+        manifest = compile_edit_manifest(item, events, policy, runs=runs)
+        cached_path, _ = get_cached_filtered_path(item, manifest)
+        if not cached_path.exists():
+            raise HTTPException(status_code=404, detail="Strict filtered copy not prepared yet")
+        return _serve_range_file(cached_path, request, "video/mp4")
 
     @app.get("/api/media/{media_id}/stream")
     def stream_media(
