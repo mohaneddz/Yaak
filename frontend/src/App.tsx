@@ -72,6 +72,7 @@ export default function App() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [filePathInput, setFilePathInput] = useState("");
   const [subtitlePathInput, setSubtitlePathInput] = useState("");
+  const [pickingKind, setPickingKind] = useState<"video" | "subtitle" | null>(null);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -186,6 +187,22 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [jumpToAdjacentEvent]);
+
+  const handleBrowse = async (kind: "video" | "subtitle") => {
+    setError(null);
+    setPickingKind(kind);
+    try {
+      const res = await api.pickLocalFile(kind);
+      if (res.path) {
+        if (kind === "video") setFilePathInput(res.path);
+        else setSubtitlePathInput(res.path);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open file picker");
+    } finally {
+      setPickingKind(null);
+    }
+  };
 
   const handleIngest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -626,23 +643,43 @@ export default function App() {
 
             <label className="field-label">
               <span>Local video path</span>
-              <input
-                type="text"
-                autoFocus
-                placeholder="D:\Videos\clip.mp4"
-                value={filePathInput}
-                onChange={(e) => setFilePathInput(e.target.value)}
-              />
+              <div className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="D:\Videos\clip.mp4"
+                  value={filePathInput}
+                  onChange={(e) => setFilePathInput(e.target.value)}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <button
+                  type="button"
+                  disabled={pickingKind !== null || !!busy}
+                  onClick={() => handleBrowse("video")}
+                >
+                  {pickingKind === "video" ? "Opening…" : "Browse…"}
+                </button>
+              </div>
             </label>
 
             <label className="field-label">
               <span>Subtitle file (optional — .srt, .vtt, .ass)</span>
-              <input
-                type="text"
-                placeholder="Auto-detected if matching filename exists"
-                value={subtitlePathInput}
-                onChange={(e) => setSubtitlePathInput(e.target.value)}
-              />
+              <div className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+                <input
+                  type="text"
+                  placeholder="Auto-detected if matching filename exists"
+                  value={subtitlePathInput}
+                  onChange={(e) => setSubtitlePathInput(e.target.value)}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <button
+                  type="button"
+                  disabled={pickingKind !== null || !!busy}
+                  onClick={() => handleBrowse("subtitle")}
+                >
+                  {pickingKind === "subtitle" ? "Opening…" : "Browse…"}
+                </button>
+              </div>
             </label>
 
             <p className="dim" style={{ margin: 0, fontSize: 11.5 }}>

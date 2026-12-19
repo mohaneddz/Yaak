@@ -31,6 +31,11 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => apiFetch<{ status: string; version: string; local_only: boolean }>("/api/health"),
+  pickLocalFile: (kind: "video" | "subtitle") =>
+    apiFetch<{ path: string | null; cancelled: boolean }>(
+      `/api/system/pick-file?kind=${encodeURIComponent(kind)}`,
+      { method: "POST" },
+    ),
   listDetectors: () => apiFetch<{ detectors: DetectorInfo[] }>("/api/detectors"),
   listMedia: () => apiFetch<MediaItem[]>("/api/media"),
   ingestMedia: (file_path: string, subtitle_path?: string) =>

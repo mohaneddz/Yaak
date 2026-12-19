@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import uuid
 from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, Query, Request
@@ -88,6 +90,49 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     @app.get("/api/detectors")
     def get_detectors():
         return {"detectors": [d.model_dump() for d in list_all_detectors()]}
+
+    @app.post("/api/system/pick-file")
+    def pick_local_file(
+        kind: str = Query(default="video", pattern="^(video|subtitle)$"),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        """Open a native OS file picker on the local desktop and return the selected path."""
+        _check_token(x_veil_token)
+        if sys.platform == "win32":
+            file_filter = (
+                "Video files (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v)|*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v|All files (*.*)|*.*"
+                if kind == "video"
+                else "Subtitle files (*.srt;*.vtt;*.ass;*.ssa)|*.srt;*.vtt;*.ass;*.ssa|All files (*.*)|*.*"
+            )
+            title = "Select Video File" if kind == "video" else "Select Subtitle File"
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$owner = New-Object System.Windows.Forms.Form; "
+                "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; "
+                "$dlg = New-Object System.Windows.Forms.OpenFileDialog; "
+                f"$dlg.Title = '{title}'; "
+                f"$dlg.Filter = '{file_filter}'; "
+                "$dlg.Multiselect = $false; "
+                "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { "
+                "  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                "  Write-Output $dlg.FileName "
+                "}; "
+                "$owner.Dispose()"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            chosen = proc.stdout.strip()
+            return {"path": chosen or None, "cancelled": not bool(chosen)}
+
+        raise HTTPException(
+            status_code=501,
+            detail="Native file picker is currently implemented for Windows.",
+        )
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str, x_veil_token: str | None = Header(default=None)):
