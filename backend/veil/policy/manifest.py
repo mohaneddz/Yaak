@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from veil.models import (
+    AudioOperation,
+    EditManifest,
+    EventRecord,
+    MediaItem,
+    PolicyAction,
+    PolicyRecord,
+    ReviewStatus,
+    SubtitleOperation,
+    TimeInterval,
+    VisualOperation,
+)
+
+
+def merge_intervals(intervals: list[TimeInterval], eps: float = 0.02) -> list[TimeInterval]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals, key=lambda i: (i.start_s, i.end_s))
+    merged: list[TimeInterval] = [TimeInterval(start_s=ordered[0].start_s, end_s=ordered[0].end_s)]
+    for iv in ordered[1:]:
+        if iv.start_s <= merged[-1].end_s + eps:
+            merged[-1].end_s = max(merged[-1].end_s, iv.end_s)
+        else:
+            merged.append(TimeInterval(start_s=iv.start_s, end_s=iv.end_s))
+    return merged
+
+
+def compute_keep_segments(duration_s: float, skip_intervals: list[TimeInterval]) -> list[TimeInterval]:
+    merged_skips = merge_intervals(skip_intervals)
+    keeps: list[TimeInterval] = []
+    cursor = 0.0
+    for sk in merged_skips:
+        s = max(0.0, min(sk.start_s, duration_s))
+        e = max(0.0, min(sk.end_s, duration_s))
+        if s > cursor + 0.01:
+            keeps.append(TimeInterval(start_s=round(cursor, 3), end_s=round(s, 3)))
+        cursor = max(cursor, e)
+    if duration_s > cursor + 0.01:
+        keeps.append(TimeInterval(start_s=round(cursor, 3), end_s=round(duration_s, 3)))
+    return keeps
+
+
+def compile_edit_manifest(
+    media: MediaItem,
+    events: list[EventRecord],
+    policy: PolicyRecord,
+) -> EditManifest:
+    """
+    Compile detected events + user review state + policy rules into a deterministic,
+    non-destructive EditManifest. Original media is never modified.
+    """
+    visual_ops: list[VisualOperation] = []
+    audio_ops: list[AudioOperation] = []
+    subtitle_ops: list[SubtitleOperation] = []
+    raw_skips: list[TimeInterval] = []
+    manual_review_ids: list[str] = []
+
+    for ev in events:
+        if ev.review_status == ReviewStatus.REJECTED:
+            continue
+
+        rule = policy.rules.get(ev.category)
+        if rule is None or rule.action == PolicyAction.IGNORE:
+            continue
+
+        if ev.review_status == ReviewStatus.PENDING and not rule.include_pending:
+            continue
+
+        if ev.review_status != ReviewStatus.CONFIRMED and ev.confidence < rule.min_confidence:
+            continue
+
+        start_s = round(max(0.0, ev.start_s - rule.padding_s), 3)
+        end_s = round(min(media.duration_s, ev.end_s + rule.padding_s), 3)
+        if end_s <= start_s:
+            continue
+
+        action = rule.action
+        if action == PolicyAction.MANUAL_REVIEW:
+            if ev.review_status == ReviewStatus.PENDING:
+                manual_review_ids.append(ev.id)
+            continue
+
+        if action in (PolicyAction.BLUR_REGION, PolicyAction.COVER_REGION, PolicyAction.OBSCURE_FRAME):
+            visual_ops.append(
+                VisualOperation(
+                    event_id=ev.id,
+                    category=ev.category,
+                    action=action,
+                    start_s=start_s,
+                    end_s=end_s,
+                    blur_strength=rule.blur_strength,
+                    cover_color=rule.cover_color,
+                    regions=ev.tracked_regions if action != PolicyAction.OBSCURE_FRAME else [],
+                )
+            )
+        elif action in (PolicyAction.MUTE_AUDIO, PolicyAction.BLEEP_AUDIO):
+            audio_ops.append(
+                AudioOperation(
+                    event_id=ev.id,
+                    category=ev.category,
+                    action=action,
+                    start_s=start_s,
+                    end_s=end_s,
+                    bleep_freq_hz=rule.bleep_freq_hz,
+                )
+            )
+        elif action == PolicyAction.REPLACE_SUBTITLE:
+            matched_terms = ev.metadata.get("matched_terms") or []
+            matched_text = "|".join(matched_terms) if matched_terms else None
+            subtitle_ops.append(
+                SubtitleOperation(
+                    event_id=ev.id,
+                    category=ev.category,
+                    start_s=start_s,
+                    end_s=end_s,
+                    matched_text=matched_text,
+                    replacement_text=rule.replacement_text,
+                )
+            )
+        elif action == PolicyAction.SKIP_INTERVAL:
+            raw_skips.append(TimeInterval(start_s=start_s, end_s=end_s))
+
+    skip_intervals = merge_intervals(raw_skips)
+    keep_segments = compute_keep_segments(media.duration_s, skip_intervals)
+    expected_duration = round(sum(seg.end_s - seg.start_s for seg in keep_segments), 3)
+
+    return EditManifest(
+        media_id=media.id,
+        source_path=media.file_path,
+        source_fingerprint=media.fingerprint,
+        source_duration_s=media.duration_s,
+        policy_id=policy.id,
+        policy_name=policy.name,
+        visual_ops=visual_ops,
+        audio_ops=audio_ops,
+        subtitle_ops=subtitle_ops,
+        skip_intervals=skip_intervals,
+        keep_segments=keep_segments,
+        manual_review_event_ids=manual_review_ids,
+        expected_output_duration_s=expected_duration,
+    )
