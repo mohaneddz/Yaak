@@ -1,5 +1,6 @@
 import type {
   AnalysisRunRecord,
+  CoverageReport,
   DetectorInfo,
   EditManifest,
   EventRecord,
@@ -41,6 +42,11 @@ export const api = {
         detect_scenes: true,
       }),
     }),
+  getCoverage: (mediaId: string) => apiFetch<CoverageReport>(`/api/media/${mediaId}/coverage`),
+  cancelJob: (jobId: string) =>
+    apiFetch<{ job_id: string; status: string; cancelled: boolean }>(`/api/jobs/${jobId}/cancel`, {
+      method: "POST",
+    }),
   analyzeMedia: (
     mediaId: string,
     payload: {
@@ -49,14 +55,18 @@ export const api = {
       min_confidence: number;
       max_gap_s: number;
       pad_s: number;
+      region_margin_pct: number;
       respect_scene_boundaries: boolean;
       force_rerun: boolean;
+      job_id?: string;
     },
   ) =>
-    apiFetch<{ runs: AnalysisRunRecord[]; events: EventRecord[] }>(
-      `/api/media/${mediaId}/analyze`,
-      { method: "POST", body: JSON.stringify(payload) },
-    ),
+    apiFetch<{
+      job_id: string;
+      runs: AnalysisRunRecord[];
+      events: EventRecord[];
+      coverage: CoverageReport;
+    }>(`/api/media/${mediaId}/analyze`, { method: "POST", body: JSON.stringify(payload) }),
   listEvents: (mediaId: string) => apiFetch<EventRecord[]>(`/api/media/${mediaId}/events`),
   updateEvent: (
     eventId: string,
@@ -74,10 +84,10 @@ export const api = {
     }),
   getManifest: (mediaId: string, policyId = "default") =>
     apiFetch<EditManifest>(`/api/media/${mediaId}/manifest?policy_id=${encodeURIComponent(policyId)}`),
-  exportMedia: (mediaId: string, policyId = "default") =>
+  exportMedia: (mediaId: string, policyId = "default", jobId?: string) =>
     apiFetch<ExportResult>(`/api/media/${mediaId}/export`, {
       method: "POST",
-      body: JSON.stringify({ policy_id: policyId }),
+      body: JSON.stringify({ policy_id: policyId, job_id: jobId }),
     }),
   previewUrl: (mediaId: string, timestampS: number, safe: boolean, eventId?: string) => {
     const params = new URLSearchParams({

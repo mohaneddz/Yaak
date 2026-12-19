@@ -1,5 +1,5 @@
 import React from "react";
-import type { EditManifest, EventRecord } from "../types";
+import type { CoverageReport, EditManifest, EventRecord } from "../types";
 
 interface TimelineProps {
   durationS: number;
@@ -7,6 +7,7 @@ interface TimelineProps {
   events: EventRecord[];
   sceneBoundaries: number[];
   manifest: EditManifest | null;
+  coverage: CoverageReport | null;
   selectedEventId: string | null;
   onSeek: (t: number) => void;
   onSelectEvent: (ev: EventRecord) => void;
@@ -35,6 +36,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   events,
   sceneBoundaries,
   manifest,
+  coverage,
   selectedEventId,
   onSeek,
   onSelectEvent,
@@ -47,6 +49,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     onSeek(Number((ratio * safeDur).toFixed(3)));
   };
 
+  const uncertainCount = events.filter((e) => e.uncertain && e.review_status === "pending").length;
+
   return (
     <div className="stack" style={{ gap: 6 }}>
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -54,13 +58,55 @@ export const Timeline: React.FC<TimelineProps> = ({
           Playhead: <strong className="mono">{currentTimeS.toFixed(2)}s</strong> /{" "}
           <span className="mono">{safeDur.toFixed(2)}s</span>
         </span>
-        <span className="muted">
-          Scenes: {sceneBoundaries.length} • Events: {events.length} • Skips:{" "}
-          {manifest?.skip_intervals.length ?? 0}
-        </span>
+        <div className="row" style={{ gap: 8 }}>
+          {coverage ? (
+            <span className={`badge ${coverage.fully_analyzed ? "ok" : "warn"}`}>
+              {coverage.fully_analyzed
+                ? "100% Analyzed"
+                : `${Math.round(coverage.analyzed_ratio * 100)}% Analyzed (${coverage.unanalyzed_intervals.length} unanalyzed)`}
+            </span>
+          ) : (
+            <span className="badge warn">Unanalyzed</span>
+          )}
+          {uncertainCount > 0 && (
+            <span className="badge warn">{uncertainCount} Uncertain</span>
+          )}
+        </div>
       </div>
 
       <div className="timeline-track" onClick={handleTrackClick} title="Click to scrub timeline">
+        {coverage?.unanalyzed_intervals.map((iv, idx) => (
+          <div
+            key={`un-${idx}`}
+            style={{
+              position: "absolute",
+              left: `${(iv.start_s / safeDur) * 100}%`,
+              width: `${((iv.end_s - iv.start_s) / safeDur) * 100}%`,
+              bottom: 0,
+              height: 5,
+              background: "rgba(245, 185, 66, 0.85)",
+              pointerEvents: "none",
+            }}
+            title={`Unanalyzed interval: ${iv.start_s.toFixed(2)}s – ${iv.end_s.toFixed(2)}s (not verified safe)`}
+          />
+        ))}
+
+        {coverage?.analyzed_intervals.map((iv, idx) => (
+          <div
+            key={`an-${idx}`}
+            style={{
+              position: "absolute",
+              left: `${(iv.start_s / safeDur) * 100}%`,
+              width: `${((iv.end_s - iv.start_s) / safeDur) * 100}%`,
+              bottom: 0,
+              height: 5,
+              background: "rgba(56, 201, 138, 0.75)",
+              pointerEvents: "none",
+            }}
+            title={`Analyzed interval: ${iv.start_s.toFixed(2)}s – ${iv.end_s.toFixed(2)}s`}
+          />
+        ))}
+
         {manifest?.skip_intervals.map((sk, idx) => (
           <div
             key={`sk-${idx}`}
@@ -83,7 +129,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
         {events.map((ev) => {
           const isAudio = ev.category === "profanity";
-          const top = isAudio ? 32 : 6;
+          const top = isAudio ? 28 : 5;
           const opacity = ev.review_status === "rejected" ? 0.25 : 0.9;
           return (
             <div
@@ -95,8 +141,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                 top,
                 background: categoryColor(ev.category),
                 opacity,
+                borderStyle: ev.uncertain ? "dashed" : "solid",
+                borderColor: ev.uncertain ? "#f5b942" : "rgba(255,255,255,0.25)",
               }}
-              title={`${ev.category} (${ev.start_s.toFixed(2)}s - ${ev.end_s.toFixed(2)}s, ${(ev.confidence * 100).toFixed(0)}%, ${ev.review_status})`}
+              title={`${ev.category}${ev.uncertain ? " [UNCERTAIN]" : ""} (${ev.start_s.toFixed(2)}s - ${ev.end_s.toFixed(2)}s, ${(ev.confidence * 100).toFixed(0)}%, ${ev.review_status})`}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectEvent(ev);
@@ -112,10 +160,10 @@ export const Timeline: React.FC<TimelineProps> = ({
       </div>
 
       <div className="row muted" style={{ fontSize: 11, gap: 14 }}>
-        <span>Top lane: Visual events</span>
-        <span>Bottom lane: Audio/Subtitle events</span>
-        <span>Hatched red: Skipped intervals</span>
-        <span>Vertical ticks: Scene cuts</span>
+        <span>Bottom bar: Green = Analyzed, Amber = Unanalyzed</span>
+        <span>Dashed amber border: Uncertain event</span>
+        <span>Hatched red: Skipped</span>
+        <span>Ticks: Scene cuts ({sceneBoundaries.length})</span>
       </div>
     </div>
   );

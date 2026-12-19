@@ -4,8 +4,9 @@ import type { PolicyAction, PolicyRecord, PolicyRule } from "../types";
 const ALL_ACTIONS: { value: PolicyAction; label: string }[] = [
   { value: "ignore", label: "Ignore" },
   { value: "blur_region", label: "Blur Region" },
-  { value: "cover_region", label: "Cover Region (Solid)" },
-  { value: "obscure_frame", label: "Obscure Full Frame" },
+  { value: "cover_region", label: "Cover Region (Opaque)" },
+  { value: "obscure_frame", label: "Obscure Full Frame (Blur)" },
+  { value: "cover_frame", label: "Cover Full Frame (Opaque)" },
   { value: "mute_audio", label: "Mute Audio" },
   { value: "bleep_audio", label: "Bleep Audio (1 kHz)" },
   { value: "replace_subtitle", label: "Replace Subtitle Text" },
@@ -31,8 +32,8 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({
   return (
     <div className="stack" style={{ gap: 10 }}>
       <p className="muted" style={{ margin: 0 }}>
-        Policies map detected categories to independent actions. Saving a policy immediately
-        recompiles the edit manifest without re-running AI inference.
+        Policies map detected categories to independent actions (including opaque masking and
+        conservative uncertain-event fallbacks) without re-running inference.
       </p>
 
       {categories.map((cat) => {
@@ -53,6 +54,22 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({
               </select>
             </div>
 
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <span className="muted">If uncertain:</span>
+              <select
+                value={rule.uncertain_action ?? "manual_review"}
+                onChange={(e) =>
+                  onChangeRule(cat, { uncertain_action: e.target.value as PolicyAction })
+                }
+              >
+                {ALL_ACTIONS.map((a) => (
+                  <option key={a.value} value={a.value}>
+                    {a.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="row" style={{ gap: 10 }}>
               <label className="muted">
                 Min conf:{" "}
@@ -62,7 +79,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({
                   max={1}
                   step={0.05}
                   value={rule.min_confidence}
-                  style={{ width: 64 }}
+                  style={{ width: 60 }}
                   onChange={(e) =>
                     onChangeRule(cat, { min_confidence: parseFloat(e.target.value) || 0 })
                   }
@@ -77,29 +94,29 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({
                   max={5}
                   step={0.05}
                   value={rule.padding_s}
-                  style={{ width: 62 }}
+                  style={{ width: 58 }}
                   onChange={(e) =>
                     onChangeRule(cat, { padding_s: parseFloat(e.target.value) || 0 })
                   }
                 />
               </label>
 
-              {(rule.action === "blur_region" || rule.action === "obscure_frame") && (
-                <label className="muted">
-                  Blur:{" "}
-                  <input
-                    type="number"
-                    min={3}
-                    max={80}
-                    step={2}
-                    value={rule.blur_strength}
-                    style={{ width: 56 }}
-                    onChange={(e) =>
-                      onChangeRule(cat, { blur_strength: parseInt(e.target.value, 10) || 25 })
-                    }
-                  />
-                </label>
-              )}
+              <label className="muted">
+                Margin (%):{" "}
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  step={5}
+                  value={Math.round((rule.region_margin_pct ?? 0.12) * 100)}
+                  style={{ width: 54 }}
+                  onChange={(e) =>
+                    onChangeRule(cat, {
+                      region_margin_pct: Math.max(0, (parseFloat(e.target.value) || 0) / 100),
+                    })
+                  }
+                />
+              </label>
             </div>
           </div>
         );

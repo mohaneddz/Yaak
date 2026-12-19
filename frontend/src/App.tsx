@@ -6,6 +6,7 @@ import { SafePreview } from "./components/SafePreview";
 import { Timeline } from "./components/Timeline";
 import type {
   AnalysisRunRecord,
+  CoverageReport,
   DetectorInfo,
   EditManifest,
   EventRecord,
@@ -24,6 +25,7 @@ export default function App() {
   const [mediaList, setMediaList] = useState<MediaItem[]>([]);
   const [activeMedia, setActiveMedia] = useState<MediaItem | null>(null);
   const [events, setEvents] = useState<EventRecord[]>([]);
+  const [coverage, setCoverage] = useState<CoverageReport | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [policy, setPolicy] = useState<PolicyRecord | null>(null);
   const [manifest, setManifest] = useState<EditManifest | null>(null);
@@ -44,6 +46,7 @@ export default function App() {
   const [safeMode, setSafeMode] = useState(true);
   const [sideTab, setSideTab] = useState<SideTab>("analyze");
   const [busy, setBusy] = useState<string | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -74,17 +77,28 @@ export default function App() {
     setSelectedEventId(null);
     setSafeMode(true);
     setExportResult(null);
-    const [evs, man] = await Promise.all([
+    const [evs, man, cov] = await Promise.all([
       api.listEvents(item.id),
       api.getManifest(item.id, policyId),
+      api.getCoverage(item.id),
     ]);
     setEvents(evs);
     setManifest(man);
+    setCoverage(cov);
   };
 
   const refreshManifest = async (mediaId: string, policyId = policy?.id ?? "default") => {
-    const man = await api.getManifest(mediaId, policyId);
+    const [man, cov] = await Promise.all([
+      api.getManifest(mediaId, policyId),
+      api.getCoverage(mediaId),
+    ]);
     setManifest(man);
+    setCoverage(cov);
+  };
+
+  const safeSeek = (t: number) => {
+    setSafeMode(true); // Always re-engage safe blur when seeking to prevent accidental reveals
+    setCurrentTimeS(t);
   };
 
   const handleIngest = async (e: React.FormEvent) => {
@@ -105,9 +119,21 @@ export default function App() {
     }
   };
 
+  const handleCancelActiveJob = async () => {
+    if (!activeJobId) return;
+    try {
+      await api.cancelJob(activeJobId);
+      setBusy("Cancelling job...");
+    } catch {
+      // ignore if already finished
+    }
+  };
+
   const handleAnalyze = async () => {
     if (!activeMedia) return;
     setError(null);
+    const jid = crypto.randomUUID();
+    setActiveJobId(jid);
     setBusy("Running local detectors...");
     try {
       const res = await api.analyzeMedia(activeMedia.id, {
@@ -115,16 +141,20 @@ export default function App() {
         sample_fps: sampleFps,
         min_confidence: minConfidence,
         max_gap_s: 1.0,
-        pad_s: 0.15,
+        pad_s: 0.25,
+        region_margin_pct: 0.12,
         respect_scene_boundaries: true,
         force_rerun: forceRerun,
+        job_id: jid,
       });
       setLastRuns(res.runs);
       setEvents(res.events);
+      setCoverage(res.coverage);
       await refreshManifest(activeMedia.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Analysis failed");
     } finally {
+      setActiveJobId(null);
       setBusy(null);
     }
   };
@@ -138,6 +168,18 @@ export default function App() {
       await refreshManifest(activeMedia.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update event");
+    }
+  };
+
+  const handleIntervalEdit = async (ev: EventRecord, startS: number, endS: number) => {
+    if (!activeMedia || endS <= startS) return;
+    setError(null);
+    try {
+      const updated = await api.updateEvent(ev.id, { start_s: startS, end_s: endS });
+      setEvents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      await refreshManifest(activeMedia.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to edit interval");
     }
   };
 
@@ -174,14 +216,17 @@ export default function App() {
   const handleExport = async () => {
     if (!activeMedia || !policy) return;
     setError(null);
+    const jid = crypto.randomUUID();
+    setActiveJobId(jid);
     setBusy("Rendering non-destructive filtered export...");
     try {
-      const result = await api.exportMedia(activeMedia.id, policy.id);
+      const result = await api.exportMedia(activeMedia.id, policy.id, jid);
       setExportResult(result);
       setManifest(result.manifest);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Export failed");
     } finally {
+      setActiveJobId(null);
       setBusy(null);
     }
   };
@@ -227,8 +272,13 @@ export default function App() {
       )}
 
       {busy && (
-        <div style={{ padding: "10px 20px 0" }}>
+        <div className="row" style={{ padding: "10px 20px 0" }}>
           <div className="badge warn">{busy}</div>
+          {activeJobId && (
+            <button className="danger" onClick={handleCancelActiveJob}>
+              Cancel Job
+            </button>
+          )}
         </div>
       )}
 
@@ -266,6 +316,9 @@ export default function App() {
                   <span>•</span>
                   <span>
                     {activeMedia.video_codec} / {activeMedia.audio_codec ?? "no-audio"}
+                    {activeMedia.audio_stream_count > 1
+                      ? ` (${activeMedia.audio_stream_count} streams)`
+                      : ""}
                   </span>
                   <span>•</span>
                   <span>FP: {activeMedia.fingerprint.slice(0, 12)}</span>
@@ -279,8 +332,8 @@ export default function App() {
                   safeMode={safeMode}
                   onToggleSafeMode={() => setSafeMode((v) => !v)}
                   onStepTime={(delta) =>
-                    setCurrentTimeS((t) =>
-                      Math.max(0, Math.min(activeMedia.duration_s, Number((t + delta).toFixed(3)))),
+                    safeSeek(
+                      Math.max(0, Math.min(activeMedia.duration_s, Number((currentTimeS + delta).toFixed(3)))),
                     )
                   }
                 />
@@ -291,12 +344,12 @@ export default function App() {
                   events={events}
                   sceneBoundaries={activeMedia.scene_boundaries}
                   manifest={manifest}
+                  coverage={coverage}
                   selectedEventId={selectedEventId}
-                  onSeek={setCurrentTimeS}
+                  onSeek={safeSeek}
                   onSelectEvent={(ev) => {
                     setSelectedEventId(ev.id);
-                    setCurrentTimeS(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
-                    setSafeMode(true);
+                    safeSeek(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
                   }}
                 />
               </div>
@@ -312,9 +365,64 @@ export default function App() {
             <div className="panel-header">
               <h2 className="panel-title">Detected Events ({events.length})</h2>
               <span className="muted">
-                Reviewing events updates the manifest immediately without re-running models.
+                Reviewing or trimming events updates the manifest immediately without re-running models.
               </span>
             </div>
+
+            {selectedEvent && (
+              <div className="policy-row" style={{ marginBottom: 10 }}>
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong className="mono">
+                    Edit Selected Event ({selectedEvent.category})
+                  </strong>
+                  {selectedEvent.uncertain && (
+                    <span className="badge warn">
+                      Uncertain: {selectedEvent.uncertainty_reason}
+                    </span>
+                  )}
+                </div>
+                <div className="row">
+                  <label className="muted">
+                    Start (s):{" "}
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0}
+                      max={activeMedia?.duration_s ?? 9999}
+                      defaultValue={selectedEvent.start_s}
+                      key={`${selectedEvent.id}-s-${selectedEvent.start_s}`}
+                      style={{ width: 76 }}
+                      onBlur={(e) =>
+                        handleIntervalEdit(
+                          selectedEvent,
+                          parseFloat(e.target.value) || 0,
+                          selectedEvent.end_s,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="muted">
+                    End (s):{" "}
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0}
+                      max={activeMedia?.duration_s ?? 9999}
+                      defaultValue={selectedEvent.end_s}
+                      key={`${selectedEvent.id}-e-${selectedEvent.end_s}`}
+                      style={{ width: 76 }}
+                      onBlur={(e) =>
+                        handleIntervalEdit(
+                          selectedEvent,
+                          selectedEvent.start_s,
+                          parseFloat(e.target.value) || selectedEvent.end_s,
+                        )
+                      }
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
 
             {events.length === 0 ? (
               <p className="muted">No events detected yet. Run an analysis pass from the right panel.</p>
@@ -337,13 +445,15 @@ export default function App() {
                       className={selectedEventId === ev.id ? "selected" : ""}
                       onClick={() => {
                         setSelectedEventId(ev.id);
-                        setCurrentTimeS(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
-                        setSafeMode(true);
+                        safeSeek(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
                       }}
                       style={{ cursor: "pointer" }}
                     >
                       <td>
-                        <div className="mono">{ev.category}</div>
+                        <div className="row" style={{ gap: 6 }}>
+                          <span className="mono">{ev.category}</span>
+                          {ev.uncertain && <span className="badge warn">uncertain</span>}
+                        </div>
                         <div className="muted" style={{ fontSize: 11 }}>
                           {ev.raw_label}
                           {ev.tracked_regions.length > 0
@@ -511,7 +621,7 @@ export default function App() {
                   <strong>Latest Run Summary</strong>
                   {lastRuns.map((r) => (
                     <div key={r.id} className="muted mono">
-                      {r.detector_id}: {r.event_count} events •{" "}
+                      {r.detector_id} [{r.status}]: {r.event_count} events •{" "}
                       {r.cached ? "CACHE HIT" : `${r.duration_ms.toFixed(0)} ms (${r.frame_count} frames)`}
                     </div>
                   ))}
@@ -540,7 +650,10 @@ export default function App() {
                   <div className="muted mono">Subtitle ops: {manifest.subtitle_ops.length}</div>
                   <div className="muted mono">Skip intervals: {manifest.skip_intervals.length}</div>
                   <div className="muted mono">
-                    Manual review pending: {manifest.manual_review_event_ids.length}
+                    Uncertain pending: {manifest.uncertain_event_ids.length}
+                  </div>
+                  <div className="muted mono">
+                    Unanalyzed ranges: {manifest.unanalyzed_intervals.length}
                   </div>
                   <div className="muted mono">
                     Output duration: {manifest.expected_output_duration_s.toFixed(2)}s (from{" "}
@@ -561,7 +674,9 @@ export default function App() {
 
               {exportResult && (
                 <div className="policy-row">
-                  <strong style={{ color: "var(--ok)" }}>Export Complete</strong>
+                  <strong style={{ color: "var(--ok)" }}>
+                    Export Complete ({exportResult.render_mode})
+                  </strong>
                   <div className="muted mono">Video: {exportResult.output_video_path}</div>
                   {exportResult.output_subtitle_path && (
                     <div className="muted mono">Subs: {exportResult.output_subtitle_path}</div>

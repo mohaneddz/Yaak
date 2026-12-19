@@ -5,6 +5,7 @@ export type PolicyAction =
   | "blur_region"
   | "cover_region"
   | "obscure_frame"
+  | "cover_frame"
   | "mute_audio"
   | "bleep_audio"
   | "replace_subtitle"
@@ -12,6 +13,11 @@ export type PolicyAction =
   | "manual_review";
 
 export type CapabilityStatus = "implemented" | "experimental" | "verification" | "planned";
+
+export interface TimeInterval {
+  start_s: number;
+  end_s: number;
+}
 
 export interface TrackedBox {
   timestamp_s: number;
@@ -36,6 +42,7 @@ export interface MediaItem {
   video_codec: string | null;
   audio_codec: string | null;
   has_audio: boolean;
+  audio_stream_count: number;
   audio_sample_rate: number | null;
   audio_channels: number | null;
   subtitle_path: string | null;
@@ -55,6 +62,8 @@ export interface EventRecord {
   source_model: string;
   tracked_regions: TrackedBox[];
   review_status: ReviewStatus;
+  uncertain: boolean;
+  uncertainty_reason: string | null;
   metadata: Record<string, unknown>;
 }
 
@@ -70,14 +79,28 @@ export interface AnalysisRunRecord {
   event_count: number;
   duration_ms: number;
   frame_count: number;
+  analyzed_intervals: TimeInterval[];
   created_at: string;
+}
+
+export interface CoverageReport {
+  media_id: string;
+  duration_s: number;
+  analyzed_intervals: TimeInterval[];
+  unanalyzed_intervals: TimeInterval[];
+  uncertain_event_ids: string[];
+  analyzed_ratio: number;
+  fully_analyzed: boolean;
 }
 
 export interface PolicyRule {
   category: string;
   action: PolicyAction;
+  uncertain_action: PolicyAction;
   min_confidence: number;
   padding_s: number;
+  region_margin_pct: number;
+  region_margin_px: number;
   blur_strength: number;
   cover_color: string;
   bleep_freq_hz: number;
@@ -90,11 +113,6 @@ export interface PolicyRecord {
   name: string;
   rules: Record<string, PolicyRule>;
   updated_at: string;
-}
-
-export interface TimeInterval {
-  start_s: number;
-  end_s: number;
 }
 
 export interface EditManifest {
@@ -130,6 +148,8 @@ export interface EditManifest {
   skip_intervals: TimeInterval[];
   keep_segments: TimeInterval[];
   manual_review_event_ids: string[];
+  uncertain_event_ids: string[];
+  unanalyzed_intervals: TimeInterval[];
   expected_output_duration_s: number;
 }
 
@@ -145,6 +165,7 @@ export interface ExportResult {
   actual_audio_duration_s: number | null;
   av_sync_drift_ms: number | null;
   render_time_s: number;
+  render_mode: string;
   manifest: EditManifest;
 }
 
