@@ -1,0 +1,162 @@
+export type ReviewStatus = "pending" | "confirmed" | "rejected";
+
+export type PolicyAction =
+  | "ignore"
+  | "blur_region"
+  | "cover_region"
+  | "obscure_frame"
+  | "mute_audio"
+  | "bleep_audio"
+  | "replace_subtitle"
+  | "skip_interval"
+  | "manual_review";
+
+export type CapabilityStatus = "implemented" | "experimental" | "verification" | "planned";
+
+export interface TrackedBox {
+  timestamp_s: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  confidence: number;
+  interpolated: boolean;
+}
+
+export interface MediaItem {
+  id: string;
+  file_path: string;
+  filename: string;
+  fingerprint: string;
+  file_size_bytes: number;
+  duration_s: number;
+  width: number;
+  height: number;
+  fps: number;
+  video_codec: string | null;
+  audio_codec: string | null;
+  has_audio: boolean;
+  audio_sample_rate: number | null;
+  audio_channels: number | null;
+  subtitle_path: string | null;
+  scene_boundaries: number[];
+  created_at: string;
+}
+
+export interface EventRecord {
+  id: string;
+  media_id: string;
+  run_id: string;
+  category: string;
+  raw_label: string;
+  start_s: number;
+  end_s: number;
+  confidence: number;
+  source_model: string;
+  tracked_regions: TrackedBox[];
+  review_status: ReviewStatus;
+  metadata: Record<string, unknown>;
+}
+
+export interface AnalysisRunRecord {
+  id: string;
+  media_id: string;
+  fingerprint: string;
+  detector_id: string;
+  model_version: string;
+  settings_hash: string;
+  status: string;
+  cached: boolean;
+  event_count: number;
+  duration_ms: number;
+  frame_count: number;
+  created_at: string;
+}
+
+export interface PolicyRule {
+  category: string;
+  action: PolicyAction;
+  min_confidence: number;
+  padding_s: number;
+  blur_strength: number;
+  cover_color: string;
+  bleep_freq_hz: number;
+  replacement_text: string;
+  include_pending: boolean;
+}
+
+export interface PolicyRecord {
+  id: string;
+  name: string;
+  rules: Record<string, PolicyRule>;
+  updated_at: string;
+}
+
+export interface TimeInterval {
+  start_s: number;
+  end_s: number;
+}
+
+export interface EditManifest {
+  manifest_version: string;
+  media_id: string;
+  source_path: string;
+  source_fingerprint: string;
+  source_duration_s: number;
+  policy_id: string;
+  policy_name: string;
+  visual_ops: Array<{
+    event_id: string;
+    category: string;
+    action: PolicyAction;
+    start_s: number;
+    end_s: number;
+  }>;
+  audio_ops: Array<{
+    event_id: string;
+    category: string;
+    action: PolicyAction;
+    start_s: number;
+    end_s: number;
+  }>;
+  subtitle_ops: Array<{
+    event_id: string;
+    category: string;
+    start_s: number;
+    end_s: number;
+    matched_text: string | null;
+    replacement_text: string;
+  }>;
+  skip_intervals: TimeInterval[];
+  keep_segments: TimeInterval[];
+  manual_review_event_ids: string[];
+  expected_output_duration_s: number;
+}
+
+export interface ExportResult {
+  export_id: string;
+  media_id: string;
+  policy_id: string;
+  output_video_path: string;
+  output_subtitle_path: string | null;
+  manifest_path: string;
+  expected_duration_s: number;
+  actual_video_duration_s: number;
+  actual_audio_duration_s: number | null;
+  av_sync_drift_ms: number | null;
+  render_time_s: number;
+  manifest: EditManifest;
+}
+
+export interface DetectorInfo {
+  id: string;
+  name: string;
+  modality: string;
+  model_version: string;
+  license: string;
+  status: CapabilityStatus;
+  supported_categories: string[];
+  raw_classes: string[];
+  providers: string[];
+  notes: string;
+}
