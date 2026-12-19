@@ -1,0 +1,92 @@
+# Veil Architecture
+
+## Pipeline Overview
+
+```
+Local Video + Optional Subtitles
+        │
+        ▼
+[1. Ingestion & Probing]  ──► FFprobe metadata + SHA-256 partial/full fingerprint
+        │
+        ▼
+[2. Cache Lookup (SQLite)] ──► Keyed by (media_fingerprint, model_id, model_version, settings_hash)
+        │ (miss)
+        ▼
+[3. Modular Detectors]
+   ├── Visual: NudeNetAdapter (320n.onnx) / SyntheticMarkerAdapter
+   ├── Scene:  PySceneDetect (ContentDetector) -> scene boundary timestamps
+   └── Text:   SubtitleProfanityAdapter (SRT/VTT/ASS via pysubs2)
+               [Optional: Faster-Whisper ASR -> timestamped segments]
+        │
+        ▼
+[4. Post-Processing]
+   ├── Baseline Tracker (IoU + linear interpolation across sampled frames)
+   └── Temporal Event Merger (gap bridging, scene-boundary respect, min-duration)
+        │
+        ▼
+[5. Event Database (SQLite)]
+   └── Media, AnalysisRuns, Events (category, start/end, confidence, model,
+       tracked_regions JSON, review_status, metadata JSON), Policies
+        │
+        ▼
+[6. Policy Engine]  ──► Maps (category, review_status, confidence) -> Action
+   Actions: ignore | blur_region | cover_region | obscure_frame |
+            mute_audio | bleep_audio | replace_subtitle | skip_interval |
+            manual_review
+        │
+        ▼
+[7. Non-Destructive Edit Manifest]
+   └── Deterministic JSON plan: kept intervals, visual masks (with keyframes),
+       audio mute/bleep intervals, subtitle replacements + timestamp remapping
+        │
+        ├──► [8a. Safe Preview & Interactive Timeline (React/Vite)]
+        └──► [8b. Filtered Export Engine (FFmpeg + pysubs2)]
+                 ├── Visual: boxblur / drawbox (per-region or full-frame obscure)
+                 ├── Audio:  volume=0 (mute) or sine bleep overlay
+                 ├── Cuts:   trim/atrim + setpts/asetpts + concat (A/V sync preserved)
+                 └── Subs:   text redaction + exact post-cut timestamp remapping
+```
+
+## Component Boundaries
+
+### 1. Backend (`backend/veil/`)
+Python 3.11 FastAPI application bound strictly to `127.0.0.1:8765`.
+
+- `config.py`: Local paths (`data/veil.db`, `data/thumbnails/`, `exports/`), loopback host/port, default settings.
+- `db.py`: SQLite schema and repository layer (WAL mode, foreign keys enabled).
+  - `media_items`: id, file_path, fingerprint, filename, duration_s, width, height, fps, has_audio, codec info, subtitle_path, created_at.
+  - `analysis_runs`: id, media_id, fingerprint, detector_id, model_version, settings_hash, settings_json, status, duration_ms, frame_count, created_at. Enables caching so changing policies never triggers re-inference.
+  - `events`: id, media_id, run_id, category, raw_label, start_s, end_s, confidence, source_model, tracked_regions_json, review_status (`pending` | `confirmed` | `rejected`), metadata_json.
+  - `policies`: id, name, rules_json (per-category action, min_confidence, padding_s, blur_strength, replacement_text), updated_at.
+- `media/probe.py`: FFprobe wrapper extracting streams, duration, FPS, resolution, codecs, and computing a fast deterministic file fingerprint (file size + SHA-256 of head, mid, and tail chunks).
+- `media/thumbnails.py`: Safe thumbnail generator. Produces low-res preview frames and automatically applies heavy Gaussian blur to thumbnails overlapping flagged events unless explicitly revealed in review mode.
+- `detectors/base.py`: Abstract `VisualDetector` and `TextDetector` interfaces plus `DetectorInfo` metadata (id, version, license, supported classes, status).
+- `detectors/nudenet_adapter.py`: Modular adapter wrapping NudeNet 3.4.2's `320n.onnx` (MIT license) directly via `onnxruntime.InferenceSession`. Fixes upstream's commented-out provider selection and hardcoded thresholds so GPU/CPU execution providers and confidence thresholds are configurable.
+- `detectors/synthetic_adapter.py`: Deterministic HSV color-block detector (`test_marker`) used exclusively for lawful, non-explicit synthetic pipeline verification.
+- `detectors/subtitle_profanity.py`: Subtitle parser (`pysubs2`) with configurable profanity lexicon, word-boundary regex matching, and optional embedded-subtitle extraction via FFmpeg.
+- `detectors/scene_detect.py`: PySceneDetect wrapper returning scene cut timestamps so temporal merging does not bridge unrelated scenes.
+- `processing/tracker.py`: Baseline multi-frame IoU tracker with linear bounding-box interpolation across sampled frames and padding/clamping to frame bounds.
+- `processing/merger.py`: Temporal event merger that groups frame-level detections into intervals, respects scene boundaries, bridges short gaps (`max_gap_s`), and pads intervals cleanly.
+- `policy/manifest.py`: Compiles `(media, events, policy)` into a deterministic, non-destructive `EditManifest` JSON object containing:
+  - `visual_ops`: region blur/cover or full-frame obscure intervals with interpolated keyframes
+  - `audio_ops`: mute or bleep intervals
+  - `skip_intervals`: merged non-overlapping cut ranges
+  - `keep_segments`: exact complement of `skip_intervals` over `[0, duration_s]`
+  - `subtitle_ops`: text redactions and post-cut timestamp mapping
+- `export/renderer.py`: FFmpeg filtergraph builder and executor.
+  - Applies visual ops (`boxblur` / `drawbox`) and audio ops (`volume=0` / `sine` bleep mix) on original timeline timestamps.
+  - Applies interval skipping via `trim`/`atrim` + `setpts=PTS-STARTPTS`/`asetpts=PTS-STARTPTS` + `concat=n=K:v=1:a=1` so audio and video stay synchronized across cuts.
+  - Remaps external subtitle timestamps against `keep_segments` (dropping cues inside skipped intervals, trimming boundary cues, shifting remaining cues by cumulative removed duration) and applies text redactions.
+- `api/`: FastAPI routers (`/api/media`, `/api/analysis`, `/api/events`, `/api/policies`, `/api/manifest`, `/api/export`, `/api/system`).
+
+### 2. Frontend (`frontend/src/`)
+Independent React 19 + TypeScript + Vite SPA communicating with `http://127.0.0.1:8765/api` (proxied in dev).
+- Media ingestion panel (local path + optional subtitle path + probe metadata).
+- Analysis runner with detector selection, FPS sampling rate, confidence threshold, and cache-hit indicator.
+- Interactive multi-track timeline showing scene boundaries, detected events color-coded by category, policy actions, and review status.
+- Event inspector with approve/reject/pending toggles, interval editing, and **safe-by-default preview** (blurred by default with explicit temporary reveal toggle).
+- Policy editor mapping every category to independent actions (`ignore`, `blur_region`, `cover_region`, `obscure_frame`, `mute_audio`, `bleep_audio`, `replace_subtitle`, `skip_interval`, `manual_review`).
+- Non-destructive manifest preview & export trigger with live export status and A/V verification summary.
+
+### 3. Desktop Packaging (Planned Phase)
+Tauri 2 (`src-tauri/`) will bundle the built React static assets and spawn/supervise the local Python FastAPI sidecar on an ephemeral loopback port with a per-session auth token.

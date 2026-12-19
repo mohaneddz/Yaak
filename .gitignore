@@ -1,0 +1,31 @@
+# Python
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Local runtime data & caches
+data/
+exports/
+fixtures/*.mp4
+fixtures/*.mkv
+fixtures/*.wav
+fixtures/*.srt
+fixtures/*.vtt
+*.db
+*.db-shm
+*.db-wal
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

@@ -1,0 +1,38 @@
+[project]
+name = "veil-backend"
+version = "0.1.0"
+description = "Local-first, configurable AI media censorship backend for Veil"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.9.0",
+    "python-multipart>=0.0.12",
+    "opencv-python-headless>=4.10.0",
+    "numpy>=1.26.0",
+    "pillow>=10.4.0",
+    "pysubs2>=1.7.3",
+    "scenedetect>=0.6.4",
+    "nudenet>=3.4.2",
+    "onnxruntime>=1.19.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.27.0",
+]
+asr = [
+    "faster-whisper>=1.0.3",
+]
+gpu = [
+    "onnxruntime-gpu>=1.19.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
