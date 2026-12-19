@@ -23,5 +23,5 @@ def detect_scene_boundaries(
     for idx, (start_tc, _end_tc) in enumerate(scene_list):
         if idx == 0:
             continue
-        boundaries.append(round(start_tc.get_seconds(), 3))
+        boundaries.append(round(start_tc.seconds, 3))
     return sorted(set(boundaries))
