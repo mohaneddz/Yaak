@@ -33,9 +33,22 @@ Measured on a lawful 34.0s `1280×720 @ 24 fps` **10-bit HEVC (`bframes=4`) MKV*
 - **Temporal Coverage:** improved from `85.3%` → **`92.2%`**
 - **Recall:** unchanged (`75.0%` → `75.0%`)
 
+### Sampling-Phase Offset Study (`scripts/experiment_phase_offsets.py`)
+
+Testing 3 short flashes (`250 ms` and `400 ms`) across 5 sampling-phase offsets (`0.0s, 0.1s, 0.2s, 0.3s, 0.4s`) on 10-bit HEVC (`bframes=4`) MKVs demonstrates why aligned synthetic recall (`8/8`) **must not** be generalized to real-world detection accuracy:
+
+| Flash Duration | Mode | Mean Recall | Worst-Phase Recall | Mean Temporal Coverage | Worst-Phase Missed (of 3) |
+| --- | --- | --- | --- | --- | --- |
+| `250 ms` | Fast (`1 fps noref`) | 60.0% | **0.0%** | 60.0% | 3 / 3 |
+| `250 ms` | Thorough (`2 fps full`) | 60.0% | **0.0%** | 60.0% | 3 / 3 |
+| **`250 ms`** | **High-Freq (`4 fps full`)** | **100.0%** | **100.0%** | **88.0%** | **0 / 3** |
+| `400 ms` | Fast (`1 fps noref`) | 80.0% | **0.0%** | 80.0% | 3 / 3 |
+| `400 ms` | Thorough (`2 fps full`) | 80.0% | **0.0%** | 70.0% | 3 / 3 |
+| **`400 ms`** | **High-Freq (`4 fps full`)** | **100.0%** | **100.0%** | **92.5%** | **0 / 3** |
+
 > [!IMPORTANT]
-> **Honest Limitation of Adaptive Sampling**
-> Adaptive 2nd-pass refinement significantly sharpens timestamps, closes edge leaks, and improves temporal IoU around **already-detected events, uncertain intervals, and adjacent scene cuts**. It **cannot discover** an isolated short event (e.g., a `0.30s` flash) that was completely missed in Pass 1 because it landed between sampled timestamps or solely on dropped non-reference B-frames. Users who prioritize maximum short-flash recall should select **Thorough** mode (full decode, zero skipped B-frames).
+> **Honest Limitation of Sampled Detection & Adaptive Refinement**
+> At `2.0 FPS` (`500 ms` grid), a `250–400 ms` flash can fall entirely between two sampled timestamps in the worst phase (`0%` recall). **High-Frequency (`4.0 FPS` full decode)** eliminates this blind spot for `>= 250 ms` events at ~2× compute cost. Adaptive 2nd-pass refinement sharpens detected events but cannot discover isolated flashes missed in Pass 1.
 
 ---
 
@@ -56,6 +69,7 @@ Measured on a lawful 34.0s `1280×720 @ 24 fps` **10-bit HEVC (`bframes=4`) MKV*
 | **Dark (1080p 10-bit HEVC MKV, 53.9m)** — `Fast` (1 fps, `noref`) | `ffmpeg_cuda_noref` | 582 ms | 1,518 ms | 0.69 ms | 24.0 ms | **2.14 s** | **84.1×** | **~38.5 s** |
 | **Dark (1080p 10-bit HEVC MKV, 53.9m)** — `Balanced` (2 fps, `noref`) | `ffmpeg_cuda_noref` | 352 ms | 2,912 ms | 0.91 ms | 26.4 ms | **3.31 s** | **54.3×** | **~59.6 s** |
 | **Dark (1080p 10-bit HEVC MKV, 53.9m)** — `Thorough` (2 fps, **full**) | `ffmpeg_cuda_full` | 410 ms | 2,979 ms | 0.97 ms | 48.7 ms | **3.46 s** | **52.0×** | **~62.2 s** |
+| **Dark (1080p 10-bit HEVC MKV, 53.9m)** — `High-Freq` (4 fps, **full**) | `ffmpeg_cuda_full` | 568 ms | 5,997 ms | — | — | **6.60 s** | **27.3×** | **~118.6 s** |
 | **Better Call Saul (1080p H.264 MP4, 53.2m)** — `Fast` (1 fps, `noref`) | `ffmpeg_cuda_noref` | 1,399 ms | 1,380 ms | 0.50 ms | 22.4 ms | **2.82 s** | **63.9×** | **~49.9 s** |
 | **Better Call Saul (1080p H.264 MP4, 53.2m)** — `Balanced` (2 fps, `noref`) | `ffmpeg_cuda_noref` | 412 ms | 2,828 ms | 0.72 ms | 21.5 ms | **3.29 s** | **54.7×** | **~58.3 s** |
 | **Better Call Saul (1080p H.264 MP4, 53.2m)** — `Thorough` (2 fps, **full**) | `ffmpeg_cuda_full` | 2,124 ms | 2,765 ms | 0.77 ms | 21.9 ms | **4.94 s** | **36.5×** | **~87.5 s** |

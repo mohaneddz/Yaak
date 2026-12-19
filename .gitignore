@@ -12,6 +12,10 @@ frontend/dist/
 frontend/.vite/
 *.tsbuildinfo
 
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
 # Local runtime data & caches
 data/
 exports/
