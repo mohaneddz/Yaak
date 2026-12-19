@@ -1,0 +1,490 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from veil.config import DB_PATH, ensure_dirs
+from veil.models import (
+    AnalysisRunRecord,
+    EventRecord,
+    MediaItem,
+    PolicyAction,
+    PolicyRecord,
+    PolicyRule,
+    ReviewStatus,
+    TrackedBox,
+)
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
+    "nudity_explicit": PolicyRule(
+        category="nudity_explicit",
+        action=PolicyAction.BLUR_REGION,
+        min_confidence=0.35,
+        padding_s=0.15,
+        blur_strength=30,
+    ),
+    "nudity_partial": PolicyRule(
+        category="nudity_partial",
+        action=PolicyAction.MANUAL_REVIEW,
+        min_confidence=0.45,
+        padding_s=0.1,
+        blur_strength=25,
+    ),
+    "revealing_clothing": PolicyRule(
+        category="revealing_clothing",
+        action=PolicyAction.IGNORE,
+        min_confidence=0.5,
+        padding_s=0.1,
+    ),
+    "profanity": PolicyRule(
+        category="profanity",
+        action=PolicyAction.MUTE_AUDIO,
+        min_confidence=0.5,
+        padding_s=0.05,
+        replacement_text="[REDACTED]",
+    ),
+    "test_marker": PolicyRule(
+        category="test_marker",
+        action=PolicyAction.BLUR_REGION,
+        min_confidence=0.5,
+        padding_s=0.0,
+        blur_strength=25,
+    ),
+}
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS media_items (
+    id TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    duration_s REAL NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    fps REAL NOT NULL,
+    video_codec TEXT,
+    audio_codec TEXT,
+    has_audio INTEGER NOT NULL,
+    audio_sample_rate INTEGER,
+    audio_channels INTEGER,
+    subtitle_path TEXT,
+    scene_boundaries_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_fingerprint ON media_items(fingerprint);
+
+CREATE TABLE IF NOT EXISTS analysis_runs (
+    id TEXT PRIMARY KEY,
+    media_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    detector_id TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    settings_hash TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    event_count INTEGER NOT NULL DEFAULT 0,
+    duration_ms REAL NOT NULL DEFAULT 0.0,
+    frame_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(media_id) REFERENCES media_items(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_analysis_cache
+    ON analysis_runs(fingerprint, detector_id, model_version, settings_hash);
+
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY,
+    media_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    raw_label TEXT NOT NULL,
+    start_s REAL NOT NULL,
+    end_s REAL NOT NULL,
+    confidence REAL NOT NULL,
+    source_model TEXT NOT NULL,
+    tracked_regions_json TEXT NOT NULL DEFAULT '[]',
+    review_status TEXT NOT NULL DEFAULT 'pending',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    FOREIGN KEY(media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    FOREIGN KEY(run_id) REFERENCES analysis_runs(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_media ON events(media_id);
+CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id);
+
+CREATE TABLE IF NOT EXISTS policies (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    rules_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+class Database:
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path or DB_PATH
+        if db_path is None:
+            ensure_dirs()
+        else:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(SCHEMA_SQL)
+            # Ensure default policy exists
+            row = conn.execute("SELECT id FROM policies WHERE id = 'default'").fetchone()
+            if row is None:
+                rules_payload = {k: v.model_dump() for k, v in DEFAULT_POLICY_RULES.items()}
+                conn.execute(
+                    "INSERT INTO policies (id, name, rules_json, updated_at) VALUES (?, ?, ?, ?)",
+                    ("default", "Default Safe Policy", json.dumps(rules_payload), utc_now()),
+                )
+
+    # --- Media ---
+    def upsert_media(self, item: MediaItem) -> MediaItem:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO media_items (
+                    id, file_path, filename, fingerprint, file_size_bytes,
+                    duration_s, width, height, fps, video_codec, audio_codec,
+                    has_audio, audio_sample_rate, audio_channels, subtitle_path,
+                    scene_boundaries_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    file_path = excluded.file_path,
+                    subtitle_path = excluded.subtitle_path,
+                    scene_boundaries_json = excluded.scene_boundaries_json
+                """,
+                (
+                    item.id,
+                    item.file_path,
+                    item.filename,
+                    item.fingerprint,
+                    item.file_size_bytes,
+                    item.duration_s,
+                    item.width,
+                    item.height,
+                    item.fps,
+                    item.video_codec,
+                    item.audio_codec,
+                    1 if item.has_audio else 0,
+                    item.audio_sample_rate,
+                    item.audio_channels,
+                    item.subtitle_path,
+                    json.dumps(item.scene_boundaries),
+                    item.created_at,
+                ),
+            )
+        return item
+
+    def _row_to_media(self, row: sqlite3.Row) -> MediaItem:
+        return MediaItem(
+            id=row["id"],
+            file_path=row["file_path"],
+            filename=row["filename"],
+            fingerprint=row["fingerprint"],
+            file_size_bytes=row["file_size_bytes"],
+            duration_s=row["duration_s"],
+            width=row["width"],
+            height=row["height"],
+            fps=row["fps"],
+            video_codec=row["video_codec"],
+            audio_codec=row["audio_codec"],
+            has_audio=bool(row["has_audio"]),
+            audio_sample_rate=row["audio_sample_rate"],
+            audio_channels=row["audio_channels"],
+            subtitle_path=row["subtitle_path"],
+            scene_boundaries=json.loads(row["scene_boundaries_json"] or "[]"),
+            created_at=row["created_at"],
+        )
+
+    def get_media(self, media_id: str) -> MediaItem | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM media_items WHERE id = ?", (media_id,)).fetchone()
+            return self._row_to_media(row) if row else None
+
+    def find_media_by_fingerprint(self, fingerprint: str) -> MediaItem | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM media_items WHERE fingerprint = ? ORDER BY created_at DESC LIMIT 1",
+                (fingerprint,),
+            ).fetchone()
+            return self._row_to_media(row) if row else None
+
+    def list_media(self) -> list[MediaItem]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM media_items ORDER BY created_at DESC").fetchall()
+            return [self._row_to_media(r) for r in rows]
+
+    def update_media_subtitle(self, media_id: str, subtitle_path: str | None) -> MediaItem | None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE media_items SET subtitle_path = ? WHERE id = ?",
+                (subtitle_path, media_id),
+            )
+        return self.get_media(media_id)
+
+    def update_media_scenes(self, media_id: str, boundaries: list[float]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE media_items SET scene_boundaries_json = ? WHERE id = ?",
+                (json.dumps(boundaries), media_id),
+            )
+
+    # --- Analysis Runs & Cache ---
+    def _row_to_run(self, row: sqlite3.Row, cached: bool = False) -> AnalysisRunRecord:
+        return AnalysisRunRecord(
+            id=row["id"],
+            media_id=row["media_id"],
+            fingerprint=row["fingerprint"],
+            detector_id=row["detector_id"],
+            model_version=row["model_version"],
+            settings_hash=row["settings_hash"],
+            settings=json.loads(row["settings_json"] or "{}"),
+            status=row["status"],
+            cached=cached,
+            event_count=row["event_count"],
+            duration_ms=row["duration_ms"],
+            frame_count=row["frame_count"],
+            created_at=row["created_at"],
+        )
+
+    def find_cached_run(
+        self,
+        fingerprint: str,
+        detector_id: str,
+        model_version: str,
+        settings_hash: str,
+    ) -> AnalysisRunRecord | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM analysis_runs
+                WHERE fingerprint = ? AND detector_id = ? AND model_version = ?
+                  AND settings_hash = ? AND status = 'completed'
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (fingerprint, detector_id, model_version, settings_hash),
+            ).fetchone()
+            return self._row_to_run(row, cached=True) if row else None
+
+    def save_analysis_run(self, run: AnalysisRunRecord) -> AnalysisRunRecord:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO analysis_runs (
+                    id, media_id, fingerprint, detector_id, model_version,
+                    settings_hash, settings_json, status, event_count,
+                    duration_ms, frame_count, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run.id,
+                    run.media_id,
+                    run.fingerprint,
+                    run.detector_id,
+                    run.model_version,
+                    run.settings_hash,
+                    json.dumps(run.settings),
+                    run.status,
+                    run.event_count,
+                    run.duration_ms,
+                    run.frame_count,
+                    run.created_at,
+                ),
+            )
+        return run
+
+    def list_runs_for_media(self, media_id: str) -> list[AnalysisRunRecord]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM analysis_runs WHERE media_id = ? ORDER BY created_at DESC",
+                (media_id,),
+            ).fetchall()
+            return [self._row_to_run(r) for r in rows]
+
+    # --- Events ---
+    def _row_to_event(self, row: sqlite3.Row) -> EventRecord:
+        raw_regions = json.loads(row["tracked_regions_json"] or "[]")
+        return EventRecord(
+            id=row["id"],
+            media_id=row["media_id"],
+            run_id=row["run_id"],
+            category=row["category"],
+            raw_label=row["raw_label"],
+            start_s=row["start_s"],
+            end_s=row["end_s"],
+            confidence=row["confidence"],
+            source_model=row["source_model"],
+            tracked_regions=[TrackedBox(**b) for b in raw_regions],
+            review_status=ReviewStatus(row["review_status"]),
+            metadata=json.loads(row["metadata_json"] or "{}"),
+        )
+
+    def replace_events_for_detector(
+        self, media_id: str, detector_source_model: str, new_events: list[EventRecord]
+    ) -> None:
+        """Replace previous events from the same detector for a media item when re-running."""
+        with self.connect() as conn:
+            conn.execute(
+                "DELETE FROM events WHERE media_id = ? AND source_model = ?",
+                (media_id, detector_source_model),
+            )
+            for ev in new_events:
+                conn.execute(
+                    """
+                    INSERT INTO events (
+                        id, media_id, run_id, category, raw_label, start_s, end_s,
+                        confidence, source_model, tracked_regions_json, review_status, metadata_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ev.id,
+                        ev.media_id,
+                        ev.run_id,
+                        ev.category,
+                        ev.raw_label,
+                        ev.start_s,
+                        ev.end_s,
+                        ev.confidence,
+                        ev.source_model,
+                        json.dumps([b.model_dump() for b in ev.tracked_regions]),
+                        ev.review_status.value,
+                        json.dumps(ev.metadata),
+                    ),
+                )
+
+    def insert_events(self, events: list[EventRecord]) -> None:
+        with self.connect() as conn:
+            for ev in events:
+                conn.execute(
+                    """
+                    INSERT INTO events (
+                        id, media_id, run_id, category, raw_label, start_s, end_s,
+                        confidence, source_model, tracked_regions_json, review_status, metadata_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ev.id,
+                        ev.media_id,
+                        ev.run_id,
+                        ev.category,
+                        ev.raw_label,
+                        ev.start_s,
+                        ev.end_s,
+                        ev.confidence,
+                        ev.source_model,
+                        json.dumps([b.model_dump() for b in ev.tracked_regions]),
+                        ev.review_status.value,
+                        json.dumps(ev.metadata),
+                    ),
+                )
+
+    def list_events(self, media_id: str, run_id: str | None = None) -> list[EventRecord]:
+        with self.connect() as conn:
+            if run_id:
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE media_id = ? AND run_id = ? ORDER BY start_s ASC",
+                    (media_id, run_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE media_id = ? ORDER BY start_s ASC",
+                    (media_id,),
+                ).fetchall()
+            return [self._row_to_event(r) for r in rows]
+
+    def get_event(self, event_id: str) -> EventRecord | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+            return self._row_to_event(row) if row else None
+
+    def update_event(
+        self,
+        event_id: str,
+        review_status: ReviewStatus | None = None,
+        start_s: float | None = None,
+        end_s: float | None = None,
+        category: str | None = None,
+    ) -> EventRecord | None:
+        ev = self.get_event(event_id)
+        if not ev:
+            return None
+        new_status = review_status or ev.review_status
+        new_start = start_s if start_s is not None else ev.start_s
+        new_end = end_s if end_s is not None else ev.end_s
+        new_cat = category if category is not None else ev.category
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE events
+                SET review_status = ?, start_s = ?, end_s = ?, category = ?
+                WHERE id = ?
+                """,
+                (new_status.value, new_start, new_end, new_cat, event_id),
+            )
+        return self.get_event(event_id)
+
+    # --- Policies ---
+    def _row_to_policy(self, row: sqlite3.Row) -> PolicyRecord:
+        raw_rules = json.loads(row["rules_json"] or "{}")
+        rules = {k: PolicyRule(**v) for k, v in raw_rules.items()}
+        return PolicyRecord(
+            id=row["id"],
+            name=row["name"],
+            rules=rules,
+            updated_at=row["updated_at"],
+        )
+
+    def get_policy(self, policy_id: str = "default") -> PolicyRecord | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM policies WHERE id = ?", (policy_id,)).fetchone()
+            return self._row_to_policy(row) if row else None
+
+    def list_policies(self) -> list[PolicyRecord]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM policies ORDER BY id ASC").fetchall()
+            return [self._row_to_policy(r) for r in rows]
+
+    def save_policy(self, policy: PolicyRecord) -> PolicyRecord:
+        payload = {k: v.model_dump() for k, v in policy.rules.items()}
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO policies (id, name, rules_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    rules_json = excluded.rules_json,
+                    updated_at = excluded.updated_at
+                """,
+                (policy.id, policy.name, json.dumps(payload), policy.updated_at),
+            )
+        return policy
