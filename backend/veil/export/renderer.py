@@ -182,7 +182,7 @@ def build_audio_and_cut_filtergraph(
                 chains.append(
                     f"sine=frequency={freq}:sample_rate={sr}:duration={media.duration_s:.3f},"
                     f"aformat=channel_layouts={ch_layout},"
-                    f"volume='if({bleep_cond},0.22,0)':eval=frame[{tone_lbl}]"
+                    f"volume='if({bleep_cond},1.0,0)':eval=frame[{tone_lbl}]"
                 )
                 chains.append(
                     f"[{cur}][{tone_lbl}]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[{mix_lbl}]"
