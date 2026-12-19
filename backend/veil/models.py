@@ -62,6 +62,8 @@ class MediaItem(BaseModel):
     audio_stream_count: int = 0
     audio_sample_rate: int | None = None
     audio_channels: int | None = None
+    browser_compatible: bool = True
+    embedded_subtitle_count: int = 0
     subtitle_path: str | None = None
     scene_boundaries: list[float] = Field(default_factory=list)
     created_at: str
@@ -70,7 +72,7 @@ class MediaItem(BaseModel):
 class MediaIngestRequest(BaseModel):
     file_path: str
     subtitle_path: str | None = None
-    detect_scenes: bool = True
+    detect_scenes: bool = False
 
 
 class EventRecord(BaseModel):

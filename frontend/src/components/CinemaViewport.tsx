@@ -44,15 +44,29 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const [playing, setPlaying] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [muted, setMuted] = useState(false);
+  const [streamOffsetS, setStreamOffsetS] = useState(0);
 
-  // Sync external seeks into video element
+  // Reset stream offset when active media changes
+  useEffect(() => {
+    setStreamOffsetS(0);
+    setPlaying(false);
+  }, [media.id]);
+
+  // Sync external seeks into video element (native seek for MP4, restart stream offset for MKV/HEVC)
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    if (Math.abs(el.currentTime - currentTimeS) > 0.15) {
-      el.currentTime = Math.max(0, Math.min(media.duration_s, currentTimeS));
+    if (media.browser_compatible) {
+      if (Math.abs(el.currentTime - currentTimeS) > 0.2) {
+        el.currentTime = Math.max(0, Math.min(media.duration_s, currentTimeS));
+      }
+    } else {
+      const actualT = streamOffsetS + el.currentTime;
+      if (Math.abs(actualT - currentTimeS) > 0.75) {
+        setStreamOffsetS(Math.max(0, Math.min(media.duration_s, currentTimeS)));
+      }
     }
-  }, [currentTimeS, media.duration_s]);
+  }, [currentTimeS, media.duration_s, media.browser_compatible, streamOffsetS]);
 
   // Apply live audio muting during manifest audio_ops & volume control
   useEffect(() => {
@@ -68,19 +82,23 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const handleVideoTimeUpdate = () => {
     const el = videoRef.current;
     if (!el) return;
-    const t = el.currentTime;
+    const t = media.browser_compatible ? el.currentTime : streamOffsetS + el.currentTime;
 
     // Auto-skip past manifest skip_intervals during playback
     if (playing && manifest?.skip_intervals.length) {
       const hit = manifest.skip_intervals.find((sk) => t >= sk.start_s && t < sk.end_s - 0.05);
       if (hit) {
         const target = Math.min(media.duration_s, hit.end_s + 0.02);
-        el.currentTime = target;
+        if (media.browser_compatible) {
+          el.currentTime = target;
+        } else {
+          setStreamOffsetS(target);
+        }
         onTimeUpdate(Number(target.toFixed(3)));
         return;
       }
     }
-    onTimeUpdate(Number(t.toFixed(3)));
+    onTimeUpdate(Number(Math.min(media.duration_s, t).toFixed(3)));
   };
 
   const togglePlay = () => {
@@ -153,7 +171,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       >
         <video
           ref={videoRef}
-          src={api.streamUrl(media.id)}
+          src={api.streamUrl(media.id, media.browser_compatible ? 0 : streamOffsetS)}
           playsInline
           preload="metadata"
           onTimeUpdate={handleVideoTimeUpdate}

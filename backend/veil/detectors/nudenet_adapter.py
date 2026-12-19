@@ -31,8 +31,6 @@ NUDENET_LABELS: list[str] = [
     "BUTTOCKS_COVERED",
 ]
 
-# Maps NudeNet raw class labels to Veil semantic categories.
-# Never encodes censorship decisions; policies decide what to do with each category.
 NUDENET_CATEGORY_MAP: dict[str, str] = {
     "FEMALE_GENITALIA_EXPOSED": "nudity_explicit",
     "MALE_GENITALIA_EXPOSED": "nudity_explicit",
@@ -62,11 +60,8 @@ def _select_onnx_providers(preferred: list[str] | None = None) -> list[str]:
 class NudeNetAdapter(VisualDetector):
     """
     Modular ONNX Runtime adapter for NudeNet 3.4.2 (320n.onnx, MIT license).
-
-    Directly initializes onnxruntime.InferenceSession on NudeNet's bundled 320n.onnx
-    weights so GPU/CPU execution providers and confidence/NMS thresholds are
-    explicitly configurable (upstream NudeDetector hardcodes thresholds and
-    comments out providers).
+    Supports both single-frame and batched ONNX inference (`detect_batch`) with
+    optional coordinate scaling from downscaled analysis frames back to original video resolution.
     """
 
     DETECTOR_ID = "nudenet_320n"
@@ -90,8 +85,12 @@ class NudeNetAdapter(VisualDetector):
         self.include_non_sensitive = include_non_sensitive
         requested_providers = _select_onnx_providers(providers)
 
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
         self.session = ort.InferenceSession(
             str(self.model_path),
+            sess_options=sess_opts,
             providers=requested_providers,
         )
         self.active_providers = self.session.get_providers()
@@ -109,22 +108,22 @@ class NudeNetAdapter(VisualDetector):
             raw_classes=NUDENET_LABELS,
             providers=self.active_providers,
             notes=(
-                "Bundled 320x320 YOLOv8n-based ONNX detector. "
+                "Bundled 320x320 YOLOv8n-based ONNX detector with batched inference. "
                 "nudity_explicit/nudity_partial are baseline-supported; "
                 "revealing_clothing (covered/belly classes) is experimental."
             ),
         )
 
     def _preprocess(self, frame_bgr: np.ndarray) -> tuple[np.ndarray, int, int, int, int]:
-        orig_h, orig_w = frame_bgr.shape[:2]
+        cur_h, cur_w = frame_bgr.shape[:2]
         if frame_bgr.ndim == 3 and frame_bgr.shape[2] == 4:
             mat_bgr = cv2.cvtColor(frame_bgr, cv2.COLOR_BGRA2BGR)
         else:
             mat_bgr = frame_bgr
 
-        max_side = max(orig_h, orig_w)
-        x_pad = max_side - orig_w
-        y_pad = max_side - orig_h
+        max_side = max(cur_h, cur_w)
+        x_pad = max_side - cur_w
+        y_pad = max_side - cur_h
         mat_pad = cv2.copyMakeBorder(mat_bgr, 0, y_pad, 0, x_pad, cv2.BORDER_CONSTANT)
 
         blob = cv2.dnn.blobFromImage(
@@ -135,19 +134,22 @@ class NudeNetAdapter(VisualDetector):
             swapRB=True,
             crop=False,
         )
-        return blob, orig_w, orig_h, x_pad, y_pad
+        return blob, cur_w, cur_h, x_pad, y_pad
 
-    def detect_frame(
+    def _postprocess_single(
         self,
-        frame_bgr: np.ndarray,
+        raw_out: np.ndarray,
+        cur_w: int,
+        cur_h: int,
+        x_pad: int,
+        y_pad: int,
         timestamp_s: float,
         frame_index: int,
-        min_confidence: float = 0.35,
+        min_confidence: float,
+        target_w: int | None = None,
+        target_h: int | None = None,
     ) -> list[RawFrameDetection]:
-        blob, orig_w, orig_h, x_pad, y_pad = self._preprocess(frame_bgr)
-        outputs = self.session.run(None, {self.input_name: blob})
-        preds = np.transpose(np.squeeze(outputs[0]))  # shape: (N, 4 + num_classes)
-
+        preds = np.transpose(raw_out)  # shape: (N, 4 + num_classes)
         class_scores = preds[:, 4:]
         class_ids = np.argmax(class_scores, axis=1)
         max_scores = class_scores[np.arange(len(preds)), class_ids]
@@ -160,8 +162,12 @@ class NudeNetAdapter(VisualDetector):
         filtered_ids = class_ids[keep_mask]
         filtered_scores = max_scores[keep_mask]
 
-        scale_x = (orig_w + x_pad) / float(self.input_size)
-        scale_y = (orig_h + y_pad) / float(self.input_size)
+        scale_x = (cur_w + x_pad) / float(self.input_size)
+        scale_y = (cur_h + y_pad) / float(self.input_size)
+        out_sx = (target_w / float(cur_w)) if (target_w and target_w > 0) else 1.0
+        out_sy = (target_h / float(cur_h)) if (target_h and target_h > 0) else 1.0
+        max_w = float(target_w or cur_w)
+        max_h = float(target_h or cur_h)
 
         boxes: list[list[int]] = []
         scores: list[float] = []
@@ -169,10 +175,10 @@ class NudeNetAdapter(VisualDetector):
 
         for row, cid, score in zip(filtered_preds, filtered_ids, filtered_scores):
             cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
-            x = max(0.0, min((cx - bw / 2.0) * scale_x, float(orig_w)))
-            y = max(0.0, min((cy - bh / 2.0) * scale_y, float(orig_h)))
-            w = min(bw * scale_x, float(orig_w) - x)
-            h = min(bh * scale_y, float(orig_h) - y)
+            x = max(0.0, min((cx - bw / 2.0) * scale_x * out_sx, max_w))
+            y = max(0.0, min((cy - bh / 2.0) * scale_y * out_sy, max_h))
+            w = min(bw * scale_x * out_sx, max_w - x)
+            h = min(bh * scale_y * out_sy, max_h - y)
             if w < 2 or h < 2:
                 continue
             boxes.append([int(round(x)), int(round(y)), int(round(w)), int(round(h))])
@@ -208,3 +214,55 @@ class NudeNetAdapter(VisualDetector):
                 )
             )
         return results
+
+    def detect_frame(
+        self,
+        frame_bgr: np.ndarray,
+        timestamp_s: float,
+        frame_index: int,
+        min_confidence: float = 0.35,
+    ) -> list[RawFrameDetection]:
+        blob, cur_w, cur_h, x_pad, y_pad = self._preprocess(frame_bgr)
+        outputs = self.session.run(None, {self.input_name: blob})
+        return self._postprocess_single(
+            outputs[0][0], cur_w, cur_h, x_pad, y_pad, timestamp_s, frame_index, min_confidence
+        )
+
+    def detect_batch(
+        self,
+        frames_bgr: list[np.ndarray],
+        timestamps_s: list[float],
+        frame_indices: list[int],
+        min_confidence: float = 0.35,
+        target_w: int | None = None,
+        target_h: int | None = None,
+    ) -> list[RawFrameDetection]:
+        if not frames_bgr:
+            return []
+        blobs: list[np.ndarray] = []
+        metas: list[tuple[int, int, int, int]] = []
+        for fr in frames_bgr:
+            blob, cur_w, cur_h, x_pad, y_pad = self._preprocess(fr)
+            blobs.append(blob)
+            metas.append((cur_w, cur_h, x_pad, y_pad))
+
+        batch_input = np.vstack(blobs)
+        outputs = self.session.run(None, {self.input_name: batch_input})[0]
+
+        all_dets: list[RawFrameDetection] = []
+        for i, (cur_w, cur_h, x_pad, y_pad) in enumerate(metas):
+            all_dets.extend(
+                self._postprocess_single(
+                    outputs[i],
+                    cur_w,
+                    cur_h,
+                    x_pad,
+                    y_pad,
+                    timestamps_s[i],
+                    frame_indices[i],
+                    min_confidence,
+                    target_w=target_w,
+                    target_h=target_h,
+                )
+            )
+        return all_dets

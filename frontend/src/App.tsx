@@ -20,6 +20,7 @@ import type {
   EditManifest,
   EventRecord,
   ExportResult,
+  JobStatus,
   MediaItem,
   PolicyRecord,
   PolicyRule,
@@ -57,7 +58,7 @@ export default function App() {
 
   const [analysisSettings, setAnalysisSettings] = useState<AnalysisSettings>({
     detectorIds: ["nudenet_320n", "subtitle_profanity"],
-    sampleFps: 2,
+    sampleFps: 1,
     minConfidence: 0.35,
     maxGapS: 1.0,
     padS: 0.25,
@@ -76,7 +77,29 @@ export default function App() {
 
   const [busy, setBusy] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [jobProgress, setJobProgress] = useState<JobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Poll live backend job progress while an analysis/export job is active
+  useEffect(() => {
+    if (!activeJobId) {
+      setJobProgress(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const info = await api.getJob(activeJobId);
+        if (!cancelled) setJobProgress(info);
+      } catch {
+        // ignore transient 404 before job registers
+      }
+    }, 600);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeJobId]);
 
   const activePolicy = policies.find((p) => p.id === activePolicyId) ?? policies[0] ?? null;
   const activeCoverage = activeMedia ? coverageMap[activeMedia.id] ?? null : null;
@@ -481,7 +504,37 @@ export default function App() {
 
         {busy && (
           <div className="banner-busy">
-            <span>{busy}</span>
+            <div className="row" style={{ gap: 12, flex: 1 }}>
+              <span>{jobProgress?.stage || busy}</span>
+              {jobProgress && jobProgress.total_frames_est > 0 && (
+                <>
+                  <div
+                    style={{
+                      width: 140,
+                      height: 6,
+                      borderRadius: 999,
+                      background: "var(--bg-ink)",
+                      border: "1px solid var(--border-subtle)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${jobProgress.progress_pct}%`,
+                        height: "100%",
+                        background: "var(--lilac)",
+                        transition: "width 0.3s ease",
+                      }}
+                    />
+                  </div>
+                  <span className="mono muted" style={{ fontSize: 11.5 }}>
+                    {jobProgress.progress_pct.toFixed(0)}% ({jobProgress.processed_frames}/
+                    {jobProgress.total_frames_est}
+                    {jobProgress.eta_s !== null ? ` • ETA ${jobProgress.eta_s}s` : ""})
+                  </span>
+                </>
+              )}
+            </div>
             {activeJobId && (
               <button className="btn-danger" onClick={handleCancelJob} style={{ padding: "3px 10px" }}>
                 Cancel

@@ -104,10 +104,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </span>
                       <span>•</span>
                       <span>{formatBytes(item.file_size_bytes)}</span>
-                      {item.subtitle_path && (
+                      {(item.subtitle_path || item.embedded_subtitle_count > 0) && (
                         <>
                           <span>•</span>
-                          <span>Subs</span>
+                          <span>
+                            {item.subtitle_path
+                              ? "Subs"
+                              : `${item.embedded_subtitle_count} embedded subs`}
+                          </span>
                         </>
                       )}
                     </div>

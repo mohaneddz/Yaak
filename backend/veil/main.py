@@ -106,6 +106,8 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
             )
             title = "Select Video File" if kind == "video" else "Select Subtitle File"
             ps_script = (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                "$OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "$owner = New-Object System.Windows.Forms.Form; "
                 "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; "
@@ -114,7 +116,6 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
                 f"$dlg.Filter = '{file_filter}'; "
                 "$dlg.Multiselect = $false; "
                 "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { "
-                "  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "  Write-Output $dlg.FileName "
                 "}; "
                 "$owner.Dispose()"
@@ -202,6 +203,8 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
             audio_stream_count=probe.audio_stream_count,
             audio_sample_rate=probe.audio_sample_rate,
             audio_channels=probe.audio_channels,
+            browser_compatible=probe.browser_compatible,
+            embedded_subtitle_count=len(probe.embedded_subtitles),
             subtitle_path=sub_path,
             scene_boundaries=scenes,
             created_at=utc_now(),
@@ -252,7 +255,13 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
                 boxes = [closest]
 
         try:
-            jpg = extract_preview_frame(item.file_path, timestamp_s=t, safe=safe, boxes=boxes)
+            jpg = extract_preview_frame(
+                item.file_path,
+                timestamp_s=t,
+                safe=safe,
+                boxes=boxes,
+                orig_width=item.width,
+            )
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return Response(content=jpg, media_type="image/jpeg")
@@ -261,9 +270,15 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     def stream_media(
         media_id: str,
         request: Request,
+        start: float = Query(default=0.0, ge=0.0),
         x_veil_token: str | None = Header(default=None),
     ):
-        """Local-only HTTP Range streaming for Watch & Studio playback of ingested media."""
+        """
+        Local-only streaming for Watch & Studio playback:
+          - Browser-native MP4/WebM (8-bit H.264/VP9 + AAC/Opus): zero-copy HTTP 206 Range streaming.
+          - MKV / 10-bit HEVC / EAC3 (DDP5.1) / DTS: on-the-fly fragmented MP4 live transcode
+            starting at ?start=<seconds> so Chromium plays video + stereo audio immediately.
+        """
         _check_token(x_veil_token)
         item = database.get_media(media_id)
         if not item:
@@ -271,6 +286,67 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         file_path = Path(item.file_path)
         if not file_path.exists() or not file_path.is_file():
             raise HTTPException(status_code=404, detail="Media file missing on disk")
+
+        if not item.browser_compatible:
+            cmd = [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                f"{max(0.0, start):.3f}",
+                "-i",
+                str(file_path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-vf",
+                "scale='min(1280,iw)':-2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-crf",
+                "24",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            assert proc.stdout is not None
+
+            def _iter_live_mp4():
+                try:
+                    while True:
+                        chunk = proc.stdout.read(65536)
+                        if not chunk:
+                            break
+                        yield chunk
+                finally:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+
+            return StreamingResponse(_iter_live_mp4(), media_type="video/mp4")
 
         file_size = file_path.stat().st_size
         range_header = request.headers.get("range")
@@ -280,8 +356,6 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
             if ext in (".mp4", ".m4v")
             else "video/webm"
             if ext == ".webm"
-            else "video/x-matroska"
-            if ext == ".mkv"
             else "application/octet-stream"
         )
 
@@ -290,15 +364,15 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
 
         byte_range = range_header.replace("bytes=", "").split(",")[0].strip()
         start_str, _, end_str = byte_range.partition("-")
-        start = int(start_str) if start_str else 0
-        end = int(end_str) if end_str else min(start + 1024 * 1024 - 1, file_size - 1)
-        start = max(0, min(start, file_size - 1))
-        end = max(start, min(end, file_size - 1))
-        chunk_len = end - start + 1
+        r_start = int(start_str) if start_str else 0
+        r_end = int(end_str) if end_str else min(r_start + 1024 * 1024 - 1, file_size - 1)
+        r_start = max(0, min(r_start, file_size - 1))
+        r_end = max(r_start, min(r_end, file_size - 1))
+        chunk_len = r_end - r_start + 1
 
         def _iter_file():
             with file_path.open("rb") as f:
-                f.seek(start)
+                f.seek(r_start)
                 remaining = chunk_len
                 while remaining > 0:
                     data = f.read(min(65536, remaining))
@@ -312,7 +386,7 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
             status_code=206,
             media_type=media_type,
             headers={
-                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Content-Range": f"bytes {r_start}-{r_end}/{file_size}",
                 "Accept-Ranges": "bytes",
                 "Content-Length": str(chunk_len),
             },
@@ -331,7 +405,13 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
 
         job = job_registry.start_job("analysis", job_id=req.job_id)
         try:
-            runs, events = run_analysis(database, item, req, cancel_event=job.cancel_event)
+            runs, events = run_analysis(
+                database,
+                item,
+                req,
+                cancel_event=job.cancel_event,
+                job_id=job.job_id,
+            )
             status = "cancelled" if job.cancel_event.is_set() else "completed"
             job_registry.finish_job(job.job_id, status)
         except KeyError as exc:

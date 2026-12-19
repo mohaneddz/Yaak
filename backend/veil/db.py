@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS media_items (
     audio_stream_count INTEGER NOT NULL DEFAULT 0,
     audio_sample_rate INTEGER,
     audio_channels INTEGER,
+    browser_compatible INTEGER NOT NULL DEFAULT 1,
+    embedded_subtitle_count INTEGER NOT NULL DEFAULT 0,
     subtitle_path TEXT,
     scene_boundaries_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
@@ -181,6 +183,8 @@ class Database:
             conn.executescript(SCHEMA_SQL)
             # Safe additive migrations for existing v0.1 databases
             _ensure_column(conn, "media_items", "audio_stream_count", "INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, "media_items", "browser_compatible", "INTEGER NOT NULL DEFAULT 1")
+            _ensure_column(conn, "media_items", "embedded_subtitle_count", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, "analysis_runs", "analyzed_intervals_json", "TEXT NOT NULL DEFAULT '[]'")
             _ensure_column(conn, "events", "uncertain", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, "events", "uncertainty_reason", "TEXT")
@@ -201,14 +205,17 @@ class Database:
                 INSERT INTO media_items (
                     id, file_path, filename, fingerprint, file_size_bytes,
                     duration_s, width, height, fps, video_codec, audio_codec,
-                    has_audio, audio_stream_count, audio_sample_rate, audio_channels, subtitle_path,
+                    has_audio, audio_stream_count, audio_sample_rate, audio_channels,
+                    browser_compatible, embedded_subtitle_count, subtitle_path,
                     scene_boundaries_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     file_path = excluded.file_path,
                     subtitle_path = excluded.subtitle_path,
                     scene_boundaries_json = excluded.scene_boundaries_json,
-                    audio_stream_count = excluded.audio_stream_count
+                    audio_stream_count = excluded.audio_stream_count,
+                    browser_compatible = excluded.browser_compatible,
+                    embedded_subtitle_count = excluded.embedded_subtitle_count
                 """,
                 (
                     item.id,
@@ -226,6 +233,8 @@ class Database:
                     item.audio_stream_count,
                     item.audio_sample_rate,
                     item.audio_channels,
+                    1 if item.browser_compatible else 0,
+                    item.embedded_subtitle_count,
                     item.subtitle_path,
                     json.dumps(item.scene_boundaries),
                     item.created_at,
@@ -250,6 +259,8 @@ class Database:
             audio_stream_count=int(row["audio_stream_count"] or (1 if row["has_audio"] else 0)),
             audio_sample_rate=row["audio_sample_rate"],
             audio_channels=row["audio_channels"],
+            browser_compatible=bool(row["browser_compatible"]),
+            embedded_subtitle_count=int(row["embedded_subtitle_count"] or 0),
             subtitle_path=row["subtitle_path"],
             scene_boundaries=json.loads(row["scene_boundaries_json"] or "[]"),
             created_at=row["created_at"],

@@ -5,6 +5,7 @@ import type {
   EditManifest,
   EventRecord,
   ExportResult,
+  JobStatus,
   MediaItem,
   PolicyRecord,
   PolicyRule,
@@ -44,10 +45,11 @@ export const api = {
       body: JSON.stringify({
         file_path,
         subtitle_path: subtitle_path?.trim() || null,
-        detect_scenes: true,
+        detect_scenes: false,
       }),
     }),
   getCoverage: (mediaId: string) => apiFetch<CoverageReport>(`/api/media/${mediaId}/coverage`),
+  getJob: (jobId: string) => apiFetch<JobStatus>(`/api/jobs/${jobId}`),
   cancelJob: (jobId: string) =>
     apiFetch<{ job_id: string; status: string; cancelled: boolean }>(`/api/jobs/${jobId}/cancel`, {
       method: "POST",
@@ -102,5 +104,8 @@ export const api = {
     if (eventId) params.set("event_id", eventId);
     return `/api/media/${mediaId}/preview?${params.toString()}`;
   },
-  streamUrl: (mediaId: string) => `/api/media/${mediaId}/stream`,
+  streamUrl: (mediaId: string, startS = 0) =>
+    startS > 0.05
+      ? `/api/media/${mediaId}/stream?start=${startS.toFixed(3)}`
+      : `/api/media/${mediaId}/stream`,
 };

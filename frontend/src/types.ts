@@ -45,6 +45,8 @@ export interface MediaItem {
   audio_stream_count: number;
   audio_sample_rate: number | null;
   audio_channels: number | null;
+  browser_compatible: boolean;
+  embedded_subtitle_count: number;
   subtitle_path: string | null;
   scene_boundaries: number[];
   created_at: string;
@@ -180,4 +182,18 @@ export interface DetectorInfo {
   raw_classes: string[];
   providers: string[];
   notes: string;
+}
+
+export interface JobStatus {
+  job_id: string;
+  kind: string;
+  status: string;
+  stage: string;
+  processed_frames: number;
+  total_frames_est: number;
+  progress_pct: number;
+  elapsed_s: number;
+  eta_s: number | null;
+  cancelled: boolean;
+  detail: string;
 }
