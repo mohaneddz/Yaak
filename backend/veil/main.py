@@ -3,9 +3,9 @@ from __future__ import annotations
 import os
 import uuid
 from pathlib import Path
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from veil import __version__
 from veil.config import API_HOST, API_PORT, ensure_dirs
@@ -211,6 +211,67 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return Response(content=jpg, media_type="image/jpeg")
+
+    @app.get("/api/media/{media_id}/stream")
+    def stream_media(
+        media_id: str,
+        request: Request,
+        x_veil_token: str | None = Header(default=None),
+    ):
+        """Local-only HTTP Range streaming for Watch & Studio playback of ingested media."""
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        file_path = Path(item.file_path)
+        if not file_path.exists() or not file_path.is_file():
+            raise HTTPException(status_code=404, detail="Media file missing on disk")
+
+        file_size = file_path.stat().st_size
+        range_header = request.headers.get("range")
+        ext = file_path.suffix.lower()
+        media_type = (
+            "video/mp4"
+            if ext in (".mp4", ".m4v")
+            else "video/webm"
+            if ext == ".webm"
+            else "video/x-matroska"
+            if ext == ".mkv"
+            else "application/octet-stream"
+        )
+
+        if not range_header or not range_header.startswith("bytes="):
+            return FileResponse(str(file_path), media_type=media_type)
+
+        byte_range = range_header.replace("bytes=", "").split(",")[0].strip()
+        start_str, _, end_str = byte_range.partition("-")
+        start = int(start_str) if start_str else 0
+        end = int(end_str) if end_str else min(start + 1024 * 1024 - 1, file_size - 1)
+        start = max(0, min(start, file_size - 1))
+        end = max(start, min(end, file_size - 1))
+        chunk_len = end - start + 1
+
+        def _iter_file():
+            with file_path.open("rb") as f:
+                f.seek(start)
+                remaining = chunk_len
+                while remaining > 0:
+                    data = f.read(min(65536, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        return StreamingResponse(
+            _iter_file(),
+            status_code=206,
+            media_type=media_type,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(chunk_len),
+            },
+        )
 
     @app.post("/api/media/{media_id}/analyze")
     def analyze_media(
