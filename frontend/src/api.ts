@@ -97,4 +97,5 @@ export const api = {
     if (eventId) params.set("event_id", eventId);
     return `/api/media/${mediaId}/preview?${params.toString()}`;
   },
+  streamUrl: (mediaId: string) => `/api/media/${mediaId}/stream`,
 };

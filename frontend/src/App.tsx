@@ -1,11 +1,20 @@
-import React, { useEffect, useState } from "react";
-import { Check, Download, Film, Play, Shield, Sliders, X } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Clapperboard,
+  Folder,
+  FolderOpen,
+  Play,
+  Settings,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
 import { api } from "./api";
-import { PolicyEditor } from "./components/PolicyEditor";
-import { SafePreview } from "./components/SafePreview";
-import { Timeline } from "./components/Timeline";
+import { CinemaViewport } from "./components/CinemaViewport";
+import { MultitrackTimeline } from "./components/MultitrackTimeline";
+import { StudioInspector } from "./components/StudioInspector";
+import { VeilEmblem } from "./components/VeilEmblem";
 import type {
-  AnalysisRunRecord,
   CoverageReport,
   DetectorInfo,
   EditManifest,
@@ -16,39 +25,81 @@ import type {
   PolicyRule,
   ReviewStatus,
 } from "./types";
+import { LibraryView } from "./views/LibraryView";
+import { ProfilesView } from "./views/ProfilesView";
+import { type AnalysisSettings, SettingsView } from "./views/SettingsView";
+import { WatchView } from "./views/WatchView";
 
-type SideTab = "analyze" | "policy" | "export";
+type AppView = "library" | "watch" | "studio" | "profiles" | "settings";
+
+const VIEW_LABELS: Record<AppView, string> = {
+  library: "Library",
+  watch: "Watch",
+  studio: "Studio",
+  profiles: "Profiles",
+  settings: "Settings",
+};
 
 export default function App() {
+  const [view, setView] = useState<AppView>("studio");
   const [health, setHealth] = useState<{ version: string; local_only: boolean } | null>(null);
   const [detectors, setDetectors] = useState<DetectorInfo[]>([]);
   const [mediaList, setMediaList] = useState<MediaItem[]>([]);
   const [activeMedia, setActiveMedia] = useState<MediaItem | null>(null);
   const [events, setEvents] = useState<EventRecord[]>([]);
-  const [coverage, setCoverage] = useState<CoverageReport | null>(null);
+  const [coverageMap, setCoverageMap] = useState<Record<string, CoverageReport>>({});
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [policy, setPolicy] = useState<PolicyRecord | null>(null);
+
+  const [policies, setPolicies] = useState<PolicyRecord[]>([]);
+  const [activePolicyId, setActivePolicyId] = useState<string>("default");
   const [manifest, setManifest] = useState<EditManifest | null>(null);
-  const [lastRuns, setLastRuns] = useState<AnalysisRunRecord[]>([]);
   const [exportResult, setExportResult] = useState<ExportResult | null>(null);
 
-  const [filePathInput, setFilePathInput] = useState("");
-  const [subtitlePathInput, setSubtitlePathInput] = useState("");
-  const [selectedDetectors, setSelectedDetectors] = useState<string[]>([
-    "nudenet_320n",
-    "subtitle_profanity",
-  ]);
-  const [sampleFps, setSampleFps] = useState(2);
-  const [minConfidence, setMinConfidence] = useState(0.35);
-  const [forceRerun, setForceRerun] = useState(false);
+  const [analysisSettings, setAnalysisSettings] = useState<AnalysisSettings>({
+    detectorIds: ["nudenet_320n", "subtitle_profanity"],
+    sampleFps: 2,
+    minConfidence: 0.35,
+    maxGapS: 1.0,
+    padS: 0.25,
+    regionMarginPct: 0.12,
+    respectSceneBoundaries: true,
+    forceRerun: false,
+  });
 
   const [currentTimeS, setCurrentTimeS] = useState(0);
-  const [safeMode, setSafeMode] = useState(true);
-  const [sideTab, setSideTab] = useState<SideTab>("analyze");
+  const [safePreview, setSafePreview] = useState(true);
+  const [openMediaModal, setOpenMediaModal] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [filePathInput, setFilePathInput] = useState("");
+  const [subtitlePathInput, setSubtitlePathInput] = useState("");
+
   const [busy, setBusy] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const activePolicy = policies.find((p) => p.id === activePolicyId) ?? policies[0] ?? null;
+  const activeCoverage = activeMedia ? coverageMap[activeMedia.id] ?? null : null;
+
+  const loadMediaContext = useCallback(
+    async (item: MediaItem, policyId: string) => {
+      setActiveMedia(item);
+      setCurrentTimeS(0);
+      setSelectedEventId(null);
+      setSafePreview(true);
+      setExportResult(null);
+      const [evs, man, cov] = await Promise.all([
+        api.listEvents(item.id),
+        api.getManifest(item.id, policyId),
+        api.getCoverage(item.id),
+      ]);
+      setEvents(evs);
+      setManifest(man);
+      setCoverageMap((prev) => ({ ...prev, [item.id]: cov }));
+    },
+    [],
+  );
+
+  // Initial bootstrap
   useEffect(() => {
     (async () => {
       try {
@@ -61,71 +112,98 @@ export default function App() {
         setHealth(h);
         setDetectors(d.detectors);
         setMediaList(m);
-        if (p.length > 0) setPolicy(p[0]);
+        setPolicies(p);
+        const defPolicyId = p[0]?.id ?? "default";
+        setActivePolicyId(defPolicyId);
+
+        // Fetch coverage summaries for library cards
         if (m.length > 0) {
-          await selectMedia(m[0], p[0]?.id ?? "default");
+          const covPairs = await Promise.all(
+            m.map(async (item) => [item.id, await api.getCoverage(item.id)] as const),
+          );
+          setCoverageMap(Object.fromEntries(covPairs));
+          await loadMediaContext(m[0], defPolicyId);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to connect to local Veil backend.");
+        setError(err instanceof Error ? err.message : "Failed to reach local Veil backend.");
       }
     })();
-  }, []);
+  }, [loadMediaContext]);
 
-  const selectMedia = async (item: MediaItem, policyId = policy?.id ?? "default") => {
-    setActiveMedia(item);
-    setCurrentTimeS(0);
-    setSelectedEventId(null);
-    setSafeMode(true);
-    setExportResult(null);
-    const [evs, man, cov] = await Promise.all([
-      api.listEvents(item.id),
-      api.getManifest(item.id, policyId),
-      api.getCoverage(item.id),
-    ]);
-    setEvents(evs);
-    setManifest(man);
-    setCoverage(cov);
-  };
+  const refreshManifest = useCallback(
+    async (mediaId: string, policyId = activePolicyId) => {
+      const [man, cov] = await Promise.all([
+        api.getManifest(mediaId, policyId),
+        api.getCoverage(mediaId),
+      ]);
+      setManifest(man);
+      setCoverageMap((prev) => ({ ...prev, [mediaId]: cov }));
+    },
+    [activePolicyId],
+  );
 
-  const refreshManifest = async (mediaId: string, policyId = policy?.id ?? "default") => {
-    const [man, cov] = await Promise.all([
-      api.getManifest(mediaId, policyId),
-      api.getCoverage(mediaId),
-    ]);
-    setManifest(man);
-    setCoverage(cov);
-  };
+  const jumpToAdjacentEvent = useCallback(
+    (dir: -1 | 1) => {
+      if (events.length === 0) return;
+      const ordered = [...events].sort((a, b) => a.start_s - b.start_s);
+      const target =
+        dir > 0
+          ? ordered.find((e) => e.start_s > currentTimeS + 0.05) ?? ordered[0]
+          : [...ordered].reverse().find((e) => e.start_s < currentTimeS - 0.05) ??
+            ordered[ordered.length - 1];
+      if (target) {
+        setSelectedEventId(target.id);
+        setSafePreview(true);
+        setCurrentTimeS(Number(((target.start_s + target.end_s) / 2).toFixed(3)));
+      }
+    },
+    [events, currentTimeS],
+  );
 
-  const safeSeek = (t: number) => {
-    setSafeMode(true); // Always re-engage safe blur when seeking to prevent accidental reveals
-    setCurrentTimeS(t);
-  };
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+        if (e.key === "Escape") {
+          setOpenMediaModal(false);
+          setExportModalOpen(false);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        setOpenMediaModal(false);
+        setExportModalOpen(false);
+      } else if (e.key === "1") setView("library");
+      else if (e.key === "2") setView("watch");
+      else if (e.key === "3") setView("studio");
+      else if (e.key === "4") setView("profiles");
+      else if (e.key === "5") setView("settings");
+      else if (e.key === "[") jumpToAdjacentEvent(-1);
+      else if (e.key === "]") jumpToAdjacentEvent(1);
+      else if (e.key.toLowerCase() === "s") setSafePreview((v) => !v);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [jumpToAdjacentEvent]);
 
   const handleIngest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!filePathInput.trim()) return;
     setError(null);
-    setBusy("Probing media & detecting scenes...");
+    setBusy("Probing local media and scene cuts…");
     try {
       const item = await api.ingestMedia(filePathInput.trim(), subtitlePathInput.trim());
       setMediaList((prev) => [item, ...prev.filter((m) => m.id !== item.id)]);
-      await selectMedia(item);
+      await loadMediaContext(item, activePolicyId);
       setFilePathInput("");
       setSubtitlePathInput("");
+      setOpenMediaModal(false);
+      setView("studio");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Ingestion failed");
+      setError(err instanceof Error ? err.message : "Media ingestion failed");
     } finally {
       setBusy(null);
-    }
-  };
-
-  const handleCancelActiveJob = async () => {
-    if (!activeJobId) return;
-    try {
-      await api.cancelJob(activeJobId);
-      setBusy("Cancelling job...");
-    } catch {
-      // ignore if already finished
     }
   };
 
@@ -134,22 +212,21 @@ export default function App() {
     setError(null);
     const jid = crypto.randomUUID();
     setActiveJobId(jid);
-    setBusy("Running local detectors...");
+    setBusy("Analyzing clip locally…");
     try {
       const res = await api.analyzeMedia(activeMedia.id, {
-        detector_ids: selectedDetectors,
-        sample_fps: sampleFps,
-        min_confidence: minConfidence,
-        max_gap_s: 1.0,
-        pad_s: 0.25,
-        region_margin_pct: 0.12,
-        respect_scene_boundaries: true,
-        force_rerun: forceRerun,
+        detector_ids: analysisSettings.detectorIds,
+        sample_fps: analysisSettings.sampleFps,
+        min_confidence: analysisSettings.minConfidence,
+        max_gap_s: analysisSettings.maxGapS,
+        pad_s: analysisSettings.padS,
+        region_margin_pct: analysisSettings.regionMarginPct,
+        respect_scene_boundaries: analysisSettings.respectSceneBoundaries,
+        force_rerun: analysisSettings.forceRerun,
         job_id: jid,
       });
-      setLastRuns(res.runs);
       setEvents(res.events);
-      setCoverage(res.coverage);
+      setCoverageMap((prev) => ({ ...prev, [activeMedia.id]: res.coverage }));
       await refreshManifest(activeMedia.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Analysis failed");
@@ -159,9 +236,84 @@ export default function App() {
     }
   };
 
-  const handleReviewStatus = async (ev: EventRecord, status: ReviewStatus) => {
-    if (!activeMedia) return;
+  const handleCancelJob = async () => {
+    if (!activeJobId) return;
+    try {
+      await api.cancelJob(activeJobId);
+      setBusy("Cancelling job…");
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleQuickRuleChange = async (category: string, patch: Partial<PolicyRule>) => {
+    if (!activePolicy) return;
+    const nextRules: Record<string, PolicyRule> = {
+      ...activePolicy.rules,
+      [category]: { ...activePolicy.rules[category], ...patch },
+    };
+    setPolicies((prev) =>
+      prev.map((p) => (p.id === activePolicy.id ? { ...p, rules: nextRules } : p)),
+    );
+    try {
+      const saved = await api.savePolicy(activePolicy.id, activePolicy.name, nextRules);
+      setPolicies((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+      if (activeMedia) await refreshManifest(activeMedia.id, saved.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update viewing rule");
+    }
+  };
+
+  const handleProfileRuleChange = (category: string, patch: Partial<PolicyRule>) => {
+    if (!activePolicy) return;
+    setPolicies((prev) =>
+      prev.map((p) =>
+        p.id === activePolicy.id
+          ? { ...p, rules: { ...p.rules, [category]: { ...p.rules[category], ...patch } } }
+          : p,
+      ),
+    );
+  };
+
+  const handleSaveProfile = async () => {
+    if (!activePolicy) return;
     setError(null);
+    setBusy("Saving profile…");
+    try {
+      const saved = await api.savePolicy(activePolicy.id, activePolicy.name, activePolicy.rules);
+      setPolicies((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+      if (activeMedia) await refreshManifest(activeMedia.id, saved.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save profile");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreateProfile = async (name: string) => {
+    if (!activePolicy) return;
+    setError(null);
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || `profile_${Date.now()}`;
+    setBusy("Creating profile…");
+    try {
+      const created = await api.savePolicy(id, name, activePolicy.rules);
+      setPolicies((prev) => [...prev.filter((p) => p.id !== created.id), created]);
+      setActivePolicyId(created.id);
+      if (activeMedia) await refreshManifest(activeMedia.id, created.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create profile");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSelectPolicy = async (policyId: string) => {
+    setActivePolicyId(policyId);
+    if (activeMedia) await refreshManifest(activeMedia.id, policyId);
+  };
+
+  const handleReviewEvent = async (ev: EventRecord, status: ReviewStatus) => {
+    if (!activeMedia) return;
     try {
       const updated = await api.updateEvent(ev.id, { review_status: status });
       setEvents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
@@ -171,9 +323,8 @@ export default function App() {
     }
   };
 
-  const handleIntervalEdit = async (ev: EventRecord, startS: number, endS: number) => {
+  const handleEditEventInterval = async (ev: EventRecord, startS: number, endS: number) => {
     if (!activeMedia || endS <= startS) return;
-    setError(null);
     try {
       const updated = await api.updateEvent(ev.id, { start_s: startS, end_s: endS });
       setEvents((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
@@ -183,44 +334,14 @@ export default function App() {
     }
   };
 
-  const handlePolicyRuleChange = (category: string, patch: Partial<PolicyRule>) => {
-    setPolicy((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        rules: {
-          ...prev.rules,
-          [category]: { ...prev.rules[category], ...patch },
-        },
-      };
-    });
-  };
-
-  const handleSavePolicy = async () => {
-    if (!policy) return;
-    setError(null);
-    setBusy("Saving policy...");
-    try {
-      const saved = await api.savePolicy(policy.id, policy.name, policy.rules);
-      setPolicy(saved);
-      if (activeMedia) {
-        await refreshManifest(activeMedia.id, saved.id);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save policy");
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const handleExport = async () => {
-    if (!activeMedia || !policy) return;
+    if (!activeMedia || !activePolicy) return;
     setError(null);
     const jid = crypto.randomUUID();
     setActiveJobId(jid);
-    setBusy("Rendering non-destructive filtered export...");
+    setBusy("Rendering non-destructive filtered copy…");
     try {
-      const result = await api.exportMedia(activeMedia.id, policy.id, jid);
+      const result = await api.exportMedia(activeMedia.id, activePolicy.id, jid);
       setExportResult(result);
       setManifest(result.manifest);
     } catch (err) {
@@ -234,470 +355,386 @@ export default function App() {
   const selectedEvent = events.find((e) => e.id === selectedEventId) ?? null;
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <Shield size={20} color="#4f8cff" />
-          <span>Veil</span>
-          <span className="badge ok">
-            {health ? `Local-Only v${health.version}` : "Connecting..."}
-          </span>
-        </div>
+    <div className="veil-frame">
+      {/* Narrow left navigation rail */}
+      <nav className="nav-rail" aria-label="Primary navigation">
+        <button
+          className="rail-emblem"
+          onClick={() => setView("studio")}
+          title="veil."
+        >
+          <VeilEmblem size={36} />
+        </button>
 
-        <form className="row" onSubmit={handleIngest} style={{ flex: 1, justifyContent: "flex-end" }}>
-          <input
-            type="text"
-            placeholder="Local video path (e.g. D:\Videos\clip.mp4)"
-            value={filePathInput}
-            onChange={(e) => setFilePathInput(e.target.value)}
-            style={{ width: 300 }}
-          />
-          <input
-            type="text"
-            placeholder="Optional subtitle (.srt/.vtt)"
-            value={subtitlePathInput}
-            onChange={(e) => setSubtitlePathInput(e.target.value)}
-            style={{ width: 210 }}
-          />
-          <button type="submit" className="primary" disabled={!!busy}>
-            Ingest Media
+        <div className="rail-nav">
+          <button
+            className={`rail-btn ${view === "library" ? "active" : ""}`}
+            onClick={() => setView("library")}
+            title="Library (1)"
+            aria-label="Library"
+          >
+            <Folder size={18} />
           </button>
-        </form>
-      </header>
-
-      {error && (
-        <div style={{ padding: "10px 20px 0" }}>
-          <div className="error-box">{error}</div>
+          <button
+            className={`rail-btn ${view === "watch" ? "active" : ""}`}
+            onClick={() => setView("watch")}
+            title="Watch (2)"
+            aria-label="Watch"
+          >
+            <Play size={18} />
+          </button>
+          <button
+            className={`rail-btn ${view === "studio" ? "active" : ""}`}
+            onClick={() => setView("studio")}
+            title="Studio (3)"
+            aria-label="Studio"
+          >
+            <Clapperboard size={18} />
+          </button>
+          <button
+            className={`rail-btn ${view === "profiles" ? "active" : ""}`}
+            onClick={() => setView("profiles")}
+            title="Profiles (4)"
+            aria-label="Profiles"
+          >
+            <Users size={18} />
+          </button>
+          <button
+            className={`rail-btn ${view === "settings" ? "active" : ""}`}
+            onClick={() => setView("settings")}
+            title="Settings (5)"
+            aria-label="Settings"
+          >
+            <Settings size={18} />
+          </button>
         </div>
-      )}
+      </nav>
 
-      {busy && (
-        <div className="row" style={{ padding: "10px 20px 0" }}>
-          <div className="badge warn">{busy}</div>
-          {activeJobId && (
-            <button className="danger" onClick={handleCancelActiveJob}>
-              Cancel Job
-            </button>
-          )}
-        </div>
-      )}
-
-      <main className="workspace">
-        <div className="stack">
-          <section className="panel">
-            <div className="panel-header">
-              <h2 className="panel-title">
-                <Film size={16} />
-                {activeMedia ? activeMedia.filename : "No Media Loaded"}
-              </h2>
-              {mediaList.length > 0 && (
-                <select
-                  value={activeMedia?.id ?? ""}
-                  onChange={(e) => {
-                    const found = mediaList.find((m) => m.id === e.target.value);
-                    if (found) selectMedia(found);
-                  }}
-                >
-                  {mediaList.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.filename} ({m.duration_s.toFixed(1)}s)
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {activeMedia ? (
-              <div className="stack">
-                <div className="row muted mono">
-                  <span>
-                    {activeMedia.width}×{activeMedia.height} @ {activeMedia.fps.toFixed(2)} fps
-                  </span>
-                  <span>•</span>
-                  <span>
-                    {activeMedia.video_codec} / {activeMedia.audio_codec ?? "no-audio"}
-                    {activeMedia.audio_stream_count > 1
-                      ? ` (${activeMedia.audio_stream_count} streams)`
-                      : ""}
-                  </span>
-                  <span>•</span>
-                  <span>FP: {activeMedia.fingerprint.slice(0, 12)}</span>
-                  {activeMedia.subtitle_path && <span>• Subs attached</span>}
-                </div>
-
-                <SafePreview
-                  media={activeMedia}
-                  currentTimeS={currentTimeS}
-                  selectedEvent={selectedEvent}
-                  safeMode={safeMode}
-                  onToggleSafeMode={() => setSafeMode((v) => !v)}
-                  onStepTime={(delta) =>
-                    safeSeek(
-                      Math.max(0, Math.min(activeMedia.duration_s, Number((currentTimeS + delta).toFixed(3)))),
-                    )
-                  }
-                />
-
-                <Timeline
-                  durationS={activeMedia.duration_s}
-                  currentTimeS={currentTimeS}
-                  events={events}
-                  sceneBoundaries={activeMedia.scene_boundaries}
-                  manifest={manifest}
-                  coverage={coverage}
-                  selectedEventId={selectedEventId}
-                  onSeek={safeSeek}
-                  onSelectEvent={(ev) => {
-                    setSelectedEventId(ev.id);
-                    safeSeek(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
-                  }}
-                />
-              </div>
-            ) : (
-              <p className="muted">
-                Enter a local video path above to probe metadata, detect scene boundaries, and begin
-                analysis. Original files are never modified.
-              </p>
-            )}
-          </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <h2 className="panel-title">Detected Events ({events.length})</h2>
-              <span className="muted">
-                Reviewing or trimming events updates the manifest immediately without re-running models.
+      {/* Main application column */}
+      <div className="veil-main">
+        <header className="topbar">
+          <div className="topbar-left">
+            <span className="wordmark">veil.</span>
+            <span className="topbar-divider" />
+            <span className="view-label">{VIEW_LABELS[view]}</span>
+            {activeMedia && view === "studio" && (
+              <span className="dim mono" style={{ fontSize: 11.5, marginLeft: 4 }}>
+                {activeMedia.filename}
               </span>
-            </div>
-
-            {selectedEvent && (
-              <div className="policy-row" style={{ marginBottom: 10 }}>
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <strong className="mono">
-                    Edit Selected Event ({selectedEvent.category})
-                  </strong>
-                  {selectedEvent.uncertain && (
-                    <span className="badge warn">
-                      Uncertain: {selectedEvent.uncertainty_reason}
-                    </span>
-                  )}
-                </div>
-                <div className="row">
-                  <label className="muted">
-                    Start (s):{" "}
-                    <input
-                      type="number"
-                      step={0.1}
-                      min={0}
-                      max={activeMedia?.duration_s ?? 9999}
-                      defaultValue={selectedEvent.start_s}
-                      key={`${selectedEvent.id}-s-${selectedEvent.start_s}`}
-                      style={{ width: 76 }}
-                      onBlur={(e) =>
-                        handleIntervalEdit(
-                          selectedEvent,
-                          parseFloat(e.target.value) || 0,
-                          selectedEvent.end_s,
-                        )
-                      }
-                    />
-                  </label>
-                  <label className="muted">
-                    End (s):{" "}
-                    <input
-                      type="number"
-                      step={0.1}
-                      min={0}
-                      max={activeMedia?.duration_s ?? 9999}
-                      defaultValue={selectedEvent.end_s}
-                      key={`${selectedEvent.id}-e-${selectedEvent.end_s}`}
-                      style={{ width: 76 }}
-                      onBlur={(e) =>
-                        handleIntervalEdit(
-                          selectedEvent,
-                          selectedEvent.start_s,
-                          parseFloat(e.target.value) || selectedEvent.end_s,
-                        )
-                      }
-                    />
-                  </label>
-                </div>
-              </div>
             )}
-
-            {events.length === 0 ? (
-              <p className="muted">No events detected yet. Run an analysis pass from the right panel.</p>
-            ) : (
-              <table className="events-table">
-                <thead>
-                  <tr>
-                    <th>Category</th>
-                    <th>Interval</th>
-                    <th>Conf</th>
-                    <th>Source</th>
-                    <th>Status</th>
-                    <th>Review</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {events.map((ev) => (
-                    <tr
-                      key={ev.id}
-                      className={selectedEventId === ev.id ? "selected" : ""}
-                      onClick={() => {
-                        setSelectedEventId(ev.id);
-                        safeSeek(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
-                      }}
-                      style={{ cursor: "pointer" }}
-                    >
-                      <td>
-                        <div className="row" style={{ gap: 6 }}>
-                          <span className="mono">{ev.category}</span>
-                          {ev.uncertain && <span className="badge warn">uncertain</span>}
-                        </div>
-                        <div className="muted" style={{ fontSize: 11 }}>
-                          {ev.raw_label}
-                          {ev.tracked_regions.length > 0
-                            ? ` • ${ev.tracked_regions.length} tracked boxes`
-                            : ""}
-                        </div>
-                      </td>
-                      <td className="mono">
-                        {ev.start_s.toFixed(2)}s – {ev.end_s.toFixed(2)}s
-                      </td>
-                      <td className="mono">{(ev.confidence * 100).toFixed(0)}%</td>
-                      <td className="mono muted">{ev.source_model}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            ev.review_status === "confirmed"
-                              ? "ok"
-                              : ev.review_status === "rejected"
-                                ? "danger"
-                                : "warn"
-                          }`}
-                        >
-                          {ev.review_status}
-                        </span>
-                      </td>
-                      <td onClick={(e) => e.stopPropagation()}>
-                        <div className="row" style={{ gap: 4 }}>
-                          <button
-                            className="ok"
-                            title="Confirm event"
-                            onClick={() => handleReviewStatus(ev, "confirmed")}
-                          >
-                            <Check size={13} />
-                          </button>
-                          <button
-                            className="danger"
-                            title="Reject false positive"
-                            onClick={() => handleReviewStatus(ev, "rejected")}
-                          >
-                            <X size={13} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-        </div>
-
-        <aside className="panel stack">
-          <div className="tabs">
-            <button
-              className={sideTab === "analyze" ? "active" : ""}
-              onClick={() => setSideTab("analyze")}
-            >
-              <Play size={13} /> Analyze
-            </button>
-            <button
-              className={sideTab === "policy" ? "active" : ""}
-              onClick={() => setSideTab("policy")}
-            >
-              <Sliders size={13} /> Policy
-            </button>
-            <button
-              className={sideTab === "export" ? "active" : ""}
-              onClick={() => setSideTab("export")}
-            >
-              <Download size={13} /> Export
-            </button>
           </div>
 
-          {sideTab === "analyze" && (
-            <div className="stack">
-              <div className="muted">Select modular detectors to run locally:</div>
-              {detectors.map((det) => {
-                const disabled = det.status === "planned";
-                const checked = selectedDetectors.includes(det.id);
-                return (
-                  <label
-                    key={det.id}
-                    className="policy-row"
-                    style={{ opacity: disabled ? 0.55 : 1, cursor: disabled ? "not-allowed" : "pointer" }}
-                  >
-                    <div className="row" style={{ justifyContent: "space-between" }}>
-                      <span className="row">
-                        <input
-                          type="checkbox"
-                          disabled={disabled}
-                          checked={checked}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedDetectors((prev) => [...prev, det.id]);
-                            } else {
-                              setSelectedDetectors((prev) => prev.filter((id) => id !== det.id));
-                            }
-                          }}
-                        />
-                        <strong>{det.name}</strong>
-                      </span>
-                      <span
-                        className={`badge ${
-                          det.status === "implemented"
-                            ? "ok"
-                            : det.status === "verification"
-                              ? "purple"
-                              : "warn"
-                        }`}
-                      >
-                        {det.status}
-                      </span>
-                    </div>
-                    <div className="muted">{det.notes}</div>
-                  </label>
-                );
-              })}
+          <div className="topbar-right">
+            <button onClick={() => setOpenMediaModal(true)}>
+              <span className="row" style={{ gap: 7 }}>
+                <FolderOpen size={14} /> Open Media…
+              </span>
+            </button>
 
-              <div className="row">
-                <label className="muted">
-                  Sample FPS:{" "}
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={15}
-                    step={0.5}
-                    value={sampleFps}
-                    style={{ width: 64 }}
-                    onChange={(e) => setSampleFps(parseFloat(e.target.value) || 2)}
-                  />
-                </label>
-                <label className="muted">
-                  Min Conf:{" "}
-                  <input
-                    type="number"
-                    min={0.1}
-                    max={0.95}
-                    step={0.05}
-                    value={minConfidence}
-                    style={{ width: 64 }}
-                    onChange={(e) => setMinConfidence(parseFloat(e.target.value) || 0.35)}
-                  />
-                </label>
-              </div>
+            <span className="local-indicator" title="All media and inference stay on 127.0.0.1">
+              <span className={`local-dot ${health ? "" : "offline"}`} />
+              <span>{health ? "Local" : "Offline"}</span>
+            </span>
 
-              <label className="row muted">
-                <input
-                  type="checkbox"
-                  checked={forceRerun}
-                  onChange={(e) => setForceRerun(e.target.checked)}
-                />
-                Bypass cache (force fresh inference)
-              </label>
+            <span className="topbar-divider" />
 
-              <button
-                className="primary"
-                disabled={!activeMedia || selectedDetectors.length === 0 || !!busy}
-                onClick={handleAnalyze}
-              >
-                Run Analysis
+            <button
+              className="btn-lilac"
+              disabled={!activeMedia}
+              onClick={() => {
+                setExportResult(null);
+                setExportModalOpen(true);
+              }}
+            >
+              <span className="row" style={{ gap: 7 }}>
+                <Upload size={14} /> Export
+              </span>
+            </button>
+          </div>
+        </header>
+
+        {error && (
+          <div className="banner-error">
+            <span>{error}</span>
+            <button className="btn-ghost" onClick={() => setError(null)} style={{ padding: "2px 6px" }}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {busy && (
+          <div className="banner-busy">
+            <span>{busy}</span>
+            {activeJobId && (
+              <button className="btn-danger" onClick={handleCancelJob} style={{ padding: "3px 10px" }}>
+                Cancel
               </button>
+            )}
+          </div>
+        )}
 
-              {lastRuns.length > 0 && (
-                <div className="policy-row">
-                  <strong>Latest Run Summary</strong>
-                  {lastRuns.map((r) => (
-                    <div key={r.id} className="muted mono">
-                      {r.detector_id} [{r.status}]: {r.event_count} events •{" "}
-                      {r.cached ? "CACHE HIT" : `${r.duration_ms.toFixed(0)} ms (${r.frame_count} frames)`}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+        {/* Active View */}
+        {view === "library" && (
+          <LibraryView
+            mediaList={mediaList}
+            activeMediaId={activeMedia?.id ?? null}
+            coverageMap={coverageMap}
+            onOpenMediaModal={() => setOpenMediaModal(true)}
+            onSelectForStudio={async (item) => {
+              await loadMediaContext(item, activePolicyId);
+              setView("studio");
+            }}
+            onSelectForWatch={async (item) => {
+              await loadMediaContext(item, activePolicyId);
+              setView("watch");
+            }}
+          />
+        )}
 
-          {sideTab === "policy" && policy && (
-            <PolicyEditor
-              policy={policy}
-              saving={!!busy}
-              onChangeRule={handlePolicyRuleChange}
-              onSave={handleSavePolicy}
-            />
-          )}
+        {view === "watch" && (
+          <WatchView
+            media={activeMedia}
+            currentTimeS={currentTimeS}
+            events={events}
+            manifest={manifest}
+            coverage={activeCoverage}
+            policies={policies}
+            activePolicyId={activePolicyId}
+            safePreview={safePreview}
+            onSelectPolicy={handleSelectPolicy}
+            onToggleSafePreview={setSafePreview}
+            onTimeUpdate={setCurrentTimeS}
+            onJumpPrevEvent={() => jumpToAdjacentEvent(-1)}
+            onJumpNextEvent={() => jumpToAdjacentEvent(1)}
+            onOpenMediaModal={() => setOpenMediaModal(true)}
+          />
+        )}
 
-          {sideTab === "export" && (
-            <div className="stack">
-              {manifest ? (
-                <div className="policy-row">
-                  <strong>Non-Destructive Edit Manifest</strong>
-                  <div className="muted mono">Policy: {manifest.policy_name}</div>
-                  <div className="muted mono">Visual ops: {manifest.visual_ops.length}</div>
-                  <div className="muted mono">Audio ops: {manifest.audio_ops.length}</div>
-                  <div className="muted mono">Subtitle ops: {manifest.subtitle_ops.length}</div>
-                  <div className="muted mono">Skip intervals: {manifest.skip_intervals.length}</div>
-                  <div className="muted mono">
-                    Uncertain pending: {manifest.uncertain_event_ids.length}
-                  </div>
-                  <div className="muted mono">
-                    Unanalyzed ranges: {manifest.unanalyzed_intervals.length}
-                  </div>
-                  <div className="muted mono">
-                    Output duration: {manifest.expected_output_duration_s.toFixed(2)}s (from{" "}
-                    {manifest.source_duration_s.toFixed(2)}s)
-                  </div>
-                </div>
+        {view === "studio" && (
+          <div className="studio-grid">
+            <div className="studio-center">
+              {activeMedia ? (
+                <>
+                  <CinemaViewport
+                    media={activeMedia}
+                    currentTimeS={currentTimeS}
+                    events={events}
+                    manifest={manifest}
+                    coverage={activeCoverage}
+                    safePreview={safePreview}
+                    onToggleSafePreview={setSafePreview}
+                    onTimeUpdate={setCurrentTimeS}
+                    onJumpPrevEvent={() => jumpToAdjacentEvent(-1)}
+                    onJumpNextEvent={() => jumpToAdjacentEvent(1)}
+                  />
+                  <MultitrackTimeline
+                    durationS={activeMedia.duration_s}
+                    currentTimeS={currentTimeS}
+                    events={events}
+                    sceneBoundaries={activeMedia.scene_boundaries}
+                    manifest={manifest}
+                    coverage={activeCoverage}
+                    selectedEventId={selectedEventId}
+                    busy={!!busy}
+                    onSeek={(t) => {
+                      setSafePreview(true);
+                      setCurrentTimeS(t);
+                    }}
+                    onSelectEvent={(ev) => {
+                      setSelectedEventId(ev.id);
+                      setSafePreview(true);
+                      setCurrentTimeS(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
+                    }}
+                    onAnalyze={handleAnalyze}
+                  />
+                </>
               ) : (
-                <p className="muted">Load media to preview the compiled edit manifest.</p>
-              )}
-
-              <button
-                className="primary"
-                disabled={!activeMedia || !manifest || !!busy}
-                onClick={handleExport}
-              >
-                Export Filtered Copy
-              </button>
-
-              {exportResult && (
-                <div className="policy-row">
-                  <strong style={{ color: "var(--ok)" }}>
-                    Export Complete ({exportResult.render_mode})
-                  </strong>
-                  <div className="muted mono">Video: {exportResult.output_video_path}</div>
-                  {exportResult.output_subtitle_path && (
-                    <div className="muted mono">Subs: {exportResult.output_subtitle_path}</div>
-                  )}
-                  <div className="muted mono">Manifest: {exportResult.manifest_path}</div>
-                  <div className="muted mono">
-                    Duration: {exportResult.actual_video_duration_s}s (expected{" "}
-                    {exportResult.expected_duration_s}s)
+                <div className="watch-stage">
+                  <div className="surface-block" style={{ maxWidth: 440, textAlign: "center", padding: 36 }}>
+                    <h2 className="serif" style={{ fontSize: 24, margin: "0 0 8px" }}>
+                      Open media to begin
+                    </h2>
+                    <p className="muted" style={{ margin: "0 0 18px" }}>
+                      Load a local video file to inspect detections on the multitrack timeline and
+                      configure viewing rules.
+                    </p>
+                    <button className="btn-lilac" onClick={() => setOpenMediaModal(true)}>
+                      Open Media…
+                    </button>
                   </div>
-                  {exportResult.av_sync_drift_ms !== null && (
-                    <div className="muted mono">
-                      A/V Sync Drift: {exportResult.av_sync_drift_ms} ms
-                    </div>
-                  )}
-                  <div className="muted mono">Render Time: {exportResult.render_time_s}s</div>
                 </div>
               )}
             </div>
-          )}
-        </aside>
-      </main>
+
+            <StudioInspector
+              policy={activePolicy}
+              selectedEvent={selectedEvent}
+              mediaFps={activeMedia?.fps ?? 30}
+              mediaDuration={activeMedia?.duration_s ?? 0}
+              onQuickRuleChange={handleQuickRuleChange}
+              onReviewEvent={handleReviewEvent}
+              onEditEventInterval={handleEditEventInterval}
+            />
+          </div>
+        )}
+
+        {view === "profiles" && (
+          <ProfilesView
+            policies={policies}
+            activePolicy={activePolicy}
+            saving={!!busy}
+            onSelectPolicy={handleSelectPolicy}
+            onChangeRule={handleProfileRuleChange}
+            onSavePolicy={handleSaveProfile}
+            onCreateProfile={handleCreateProfile}
+          />
+        )}
+
+        {view === "settings" && (
+          <SettingsView
+            detectors={detectors}
+            settings={analysisSettings}
+            health={health}
+            onChangeSettings={(patch) =>
+              setAnalysisSettings((prev) => ({ ...prev, ...patch }))
+            }
+          />
+        )}
+      </div>
+
+      {/* Open Media Modal */}
+      {openMediaModal && (
+        <div className="modal-backdrop" onClick={() => setOpenMediaModal(false)}>
+          <form
+            className="modal-panel"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleIngest}
+          >
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <h2 className="serif" style={{ fontSize: 22, margin: 0 }}>
+                Open Local Media
+              </h2>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setOpenMediaModal(false)}
+                style={{ padding: 4 }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <label className="field-label">
+              <span>Local video path</span>
+              <input
+                type="text"
+                autoFocus
+                placeholder="D:\Videos\clip.mp4"
+                value={filePathInput}
+                onChange={(e) => setFilePathInput(e.target.value)}
+              />
+            </label>
+
+            <label className="field-label">
+              <span>Subtitle file (optional — .srt, .vtt, .ass)</span>
+              <input
+                type="text"
+                placeholder="Auto-detected if matching filename exists"
+                value={subtitlePathInput}
+                onChange={(e) => setSubtitlePathInput(e.target.value)}
+              />
+            </label>
+
+            <p className="dim" style={{ margin: 0, fontSize: 11.5 }}>
+              Original media is never modified or uploaded. Analysis results are cached locally by
+              file fingerprint.
+            </p>
+
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button type="button" onClick={() => setOpenMediaModal(false)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn-lilac"
+                disabled={!filePathInput.trim() || !!busy}
+              >
+                Import & Probe
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Export Modal */}
+      {exportModalOpen && activeMedia && (
+        <div className="modal-backdrop" onClick={() => setExportModalOpen(false)}>
+          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <h2 className="serif" style={{ fontSize: 22, margin: 0 }}>
+                Export Filtered Copy
+              </h2>
+              <button
+                className="btn-ghost"
+                onClick={() => setExportModalOpen(false)}
+                style={{ padding: 4 }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {manifest && (
+              <div className="surface-block stack mono" style={{ gap: 5, fontSize: 12 }}>
+                <div>Profile: {manifest.policy_name}</div>
+                <div>Visual masks: {manifest.visual_ops.length}</div>
+                <div>Audio edits: {manifest.audio_ops.length}</div>
+                <div>Subtitle redactions: {manifest.subtitle_ops.length}</div>
+                <div>Skipped intervals: {manifest.skip_intervals.length}</div>
+                <div>
+                  Output duration: {manifest.expected_output_duration_s.toFixed(2)}s (from{" "}
+                  {manifest.source_duration_s.toFixed(2)}s)
+                </div>
+                {manifest.unanalyzed_intervals.length > 0 && (
+                  <div style={{ color: "#e9b574", marginTop: 4 }}>
+                    Warning: {manifest.unanalyzed_intervals.length} unanalyzed interval(s) remain
+                    unverified.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {exportResult && (
+              <div
+                className="surface-block stack mono"
+                style={{
+                  gap: 4,
+                  fontSize: 11.5,
+                  borderColor: "rgba(111, 190, 145, 0.45)",
+                }}
+              >
+                <strong style={{ color: "var(--sage)" }}>
+                  Export Complete ({exportResult.render_mode})
+                </strong>
+                <div>Video: {exportResult.output_video_path}</div>
+                {exportResult.output_subtitle_path && (
+                  <div>Subtitles: {exportResult.output_subtitle_path}</div>
+                )}
+                <div>
+                  Duration: {exportResult.actual_video_duration_s}s • A/V Drift:{" "}
+                  {exportResult.av_sync_drift_ms ?? 0} ms • Render: {exportResult.render_time_s}s
+                </div>
+              </div>
+            )}
+
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button onClick={() => setExportModalOpen(false)}>Close</button>
+              <button className="btn-lilac" disabled={!!busy} onClick={handleExport}>
+                {busy ? "Exporting…" : "Render Filtered Copy"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
