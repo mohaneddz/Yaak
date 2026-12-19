@@ -271,13 +271,14 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         media_id: str,
         request: Request,
         start: float = Query(default=0.0, ge=0.0),
+        audio_stream: int = Query(default=0, ge=0),
         x_veil_token: str | None = Header(default=None),
     ):
         """
         Local-only streaming for Watch & Studio playback:
           - Browser-native MP4/WebM (8-bit H.264/VP9 + AAC/Opus): zero-copy HTTP 206 Range streaming.
           - MKV / 10-bit HEVC / EAC3 (DDP5.1) / DTS: on-the-fly fragmented MP4 live transcode
-            starting at ?start=<seconds> so Chromium plays video + stereo audio immediately.
+            starting at ?start=<seconds>&audio_stream=<idx> so Chromium plays video + stereo audio immediately.
         """
         _check_token(x_veil_token)
         item = database.get_media(media_id)
@@ -288,6 +289,7 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
             raise HTTPException(status_code=404, detail="Media file missing on disk")
 
         if not item.browser_compatible:
+            a_idx = min(audio_stream, max(0, item.audio_stream_count - 1)) if item.has_audio else 0
             cmd = [
                 "ffmpeg",
                 "-v",
@@ -299,7 +301,7 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
                 "-map",
                 "0:v:0",
                 "-map",
-                "0:a:0?",
+                f"0:a:{a_idx}?",
                 "-vf",
                 "scale='min(1280,iw)':-2",
                 "-c:v",

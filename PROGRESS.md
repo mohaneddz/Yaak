@@ -1,30 +1,26 @@
 # Veil Progress & Known Limitations
 
-## Completed (v0.2 Hardened + Cinematic UI)
+## Completed (v0.3 Reliability-Validated & 1080p/MKV-Optimized)
 
-- **Temporal Censorship Reliability:**
-  - Upgraded tracker (`veil/processing/tracker.py`) to frame-grouped 1-to-1 matching (preserving simultaneous overlapping regions as distinct tracks) with constant-velocity box prediction for rapid movement and occlusion recovery.
-  - Added configurable temporal padding, tracked-region safety margins (`region_margin_pct`, `region_margin_px`), file-boundary clamping (`t=0.0s` / `duration_s`), and explicit uncertainty flags (`low_confidence`, `single_frame_detection`, `occlusion_gap`, `rapid_motion`).
-  - Added full coverage tracking (`CoverageReport`: `analyzed_intervals`, `unanalyzed_intervals`, `uncertain_event_ids`) so unanalyzed intervals are never silently presented as safe.
-  - Added opaque full-frame blackout (`cover_frame`) in addition to opaque region masking (`cover_region`), region blur (`blur_region`), and full-frame blur (`obscure_frame`), plus conservative per-category `uncertain_action` routing.
-- **Speech Pipeline (Faster-Whisper):**
-  - Integrated optional lazy-loaded `WhisperProfanityDetector` (`faster-whisper==1.2.1`, default `tiny.en`, automatic CPU `int8` fallback) with word-level timestamps, configurable dictionaries, companion SRT generation, and explicit separation of `asr_transcription_uncertainty` vs. `profanity_classification_uncertainty`.
-- **Scalable Export, Cancellation & Local Security:**
-  - Replaced chained FFmpeg `split/crop/boxblur/overlay` graphs with a single-pass OpenCV masked video pipe (`opencv_mask_pipe`) + FFmpeg `-filter_complex_script`, cutting 12s 360p export time from `18.51s` to **`0.352s`** (52× faster) and rendering a 90s 720p clip with 15 moving masks + 6 audio mutes in **`9.06s`** (`5.0 ms` A/V sync drift).
-  - Preserves multiple audio streams across muting, bleeping, and interval cuts.
-  - Added thread-safe job cancellation (`/api/jobs/{job_id}/cancel`) that preserves partial `analyzed_intervals` on cancelled analysis and cleans up incomplete files on cancelled export.
-  - Hardened local API: strict loopback CORS, optional `X-Veil-Token` auth header, path-traversal sanitization, explicit refusal to overwrite original source media, HTTP 422 on malformed media, and loopback-only HTTP Range streaming (`/api/media/{id}/stream`).
-- **Cinematic Frontend Redesign & Live Smoke Test:**
-  - Redesigned React frontend into a dark-ink & charcoal media studio with muted lilac accents, warm ivory editorial typography, abstract veiled-eye emblem, and 5 dedicated views: **Library**, **Watch**, **Studio** (viewport + 4-track timeline + contextual Viewing rules & Selected event inspector), **Profiles**, and **Settings**.
-  - Verified live end-to-end across all 5 views (`9/9` browser smoke-test steps passed, 0 console errors, 0 HTTP 4xx/5xx errors).
-- **Regression Tests & Evaluation Harness:**
-  - 6/6 automated `pytest` tests passing (`test_pipeline.py` + `test_hardening.py`) covering temporal edge cases, opaque mask coverage (`>= 98%`), bleep/multi-audio, Whisper ASR uncertainty attribution, cancellation, malformed media, and API security.
-  - Added `veil/evaluation.py` for honest per-category precision, recall, F1, false-positive rate, and temporal coverage reporting.
+- **Instant Real-World Import & MKV Support:**
+  - Removed blocking full-video PySceneDetect from ingest: 1–2 hour 1080p 10-bit HEVC MKVs and H.264 MP4s import in **`60–66 ms`** with full Unicode path support (`Anfänge`), embedded text subtitle discovery, and browser-compatibility detection.
+  - Added native Windows `OpenFileDialog` (`POST /api/system/pick-file`) for one-click video/subtitle browsing in the Open Media modal.
+  - Added automatic embedded SRT extraction from MKVs (`~674 ms` on a 54-min episode) when `subtitle_profanity` runs without a sidecar `.srt`.
+  - Added on-the-fly fragmented MP4 live transcoding (`/api/media/{id}/stream?start=...&audio_stream=...`) for MKV / 10-bit HEVC / EAC3 (DDP5.1) playback with multi-audio track switching, while keeping zero-copy HTTP 206 Range streaming for browser-native MP4s.
+- **Experimentally Grounded Analysis Modes & Adaptive Refinement:**
+  - Empirically compared `full decode` vs `-skip_frame noref` across `0.5 / 1.0 / 2.0 / 4.0 FPS` on a 10-bit HEVC (`bframes=4`) MKV fixture (`scripts/experiment_decode_modes.py`), fixing an important track-fragmentation bug (`effective_max_gap_s >= 1.5 / sample_fps`).
+  - Added configurable **Fast** (`1 fps`, `noref`), **Balanced** (`2 fps`, `noref` + `4 fps` full-decode refinement), and **Thorough** (`2 fps`, **full decode** + `6 fps` refinement) modes with per-mode SQLite cache isolation and live job progress polling (`%`, processed frames, ETA, Cancel).
+  - Verified on real 1080p 10-bit HEVC MKV (`Dark`, 53.9 min): `84× RT` (~38.5s) in Fast, `54× RT` (~59.6s) in Balanced, and `52× RT` (~62.2s) in Thorough with batched NudeNet 320n + CUDA NVDEC!
+- **Zero-Leak Filtered Playback Hardening:**
+  - Added `60 Hz` `requestAnimationFrame` sync loop in `CinemaViewport` so visual masks, mutes, and interval skips engage within ~1 frame (~16 ms) rather than HTML5's ~250 ms `onTimeUpdate` interval.
+  - Added an opaque safety curtain during seek, load, and MKV transcode buffer transitions (`isTransitioning`), immediate opaque concealment during `skip_interval`s, and strict concealment of `unanalyzed` intervals in Watch mode (`enforceSafeUnanalyzed=true`).
+- **Expanded Regression Verification:**
+  - **9/9** `pytest` tests passing (`test_pipeline.py`, `test_hardening.py`, `test_reliability_and_mkv.py`) covering 10-bit HEVC B-frame MKVs, dual-audio track streaming & export preservation, embedded SRT auto-extraction & post-cut remapping, mode cache isolation, mid-stream FFmpeg cancellation with partial coverage reporting, Faster-Whisper ASR uncertainty attribution, and API security.
 
 ## Unresolved Limitations & Open Work
 
-1. **Real-World Explicit Detection Accuracy Unmeasured:** No explicit datasets were scraped or collected. Formal precision/recall validation of NudeNet 320n requires user-supplied lawful labeled evaluation material.
-2. **Unsupported Categories Remain Planned:** Intimacy/kissing, contextual sexual content, graphic violence, and custom user categories remain explicitly labeled `Planned` (disabled in UI, never faked). `revealing_clothing` remains experimental.
-3. **Live Watch Mode Audio Bleep:** Watch mode currently mutes audio live during profanity intervals (bleep tone is rendered in Export; WebAudio live bleep synthesis in Watch mode is a minor follow-up).
-4. **Tauri 2 Desktop Packaging Deferred:** Intentionally held until Phase 3 so backend/frontend reliability stays decoupled and fast to iterate.
-5. **GPU Inference (`onnxruntime-gpu`):** NudeNet 320n runs at `123.87 FPS` on CPU (`CPUExecutionProvider`), and `h264_nvenc` showed no speedup over `libx264 veryfast` at 720p (`9.32s` vs `9.06s`). GPU execution will be revisited when heavier models or 4K pipelines are introduced.
+1. **Adaptive Refinement Recall Boundary:** Adaptive 2nd-pass refinement sharpens timestamps (`2.3×` lower boundary MAE) around detected/uncertain intervals and adjacent scene cuts, but **cannot discover** isolated short flashes missed entirely in Pass 1. Use **Thorough** mode when short-flash recall is critical.
+2. **Real-World Explicit Detection Accuracy Unmeasured:** No explicit datasets were scraped or collected. Formal precision/recall validation of NudeNet 320n requires user-supplied lawful labeled evaluation material.
+3. **Unsupported Categories Remain Planned:** Intimacy/kissing, contextual sexual content, graphic violence, and custom user categories remain explicitly labeled `Planned` (disabled in UI). `revealing_clothing` remains experimental.
+4. **Live Watch Mode Audio Bleep:** Watch mode mutes audio live during profanity intervals (1 kHz bleep tone is rendered in Export; WebAudio live bleep synthesis in Watch mode is optional follow-up work).
+5. **Tauri 2 Desktop Packaging Deferred:** Intentionally held for Phase 3 until all filtering & playback workflows are finalized.

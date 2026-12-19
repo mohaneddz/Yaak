@@ -1,4 +1,5 @@
 import type {
+  AnalysisMode,
   AnalysisRunRecord,
   CoverageReport,
   DetectorInfo,
@@ -58,7 +59,8 @@ export const api = {
     mediaId: string,
     payload: {
       detector_ids: string[];
-      sample_fps: number;
+      analysis_mode: AnalysisMode;
+      sample_fps?: number;
       min_confidence: number;
       max_gap_s: number;
       pad_s: number;
@@ -104,8 +106,11 @@ export const api = {
     if (eventId) params.set("event_id", eventId);
     return `/api/media/${mediaId}/preview?${params.toString()}`;
   },
-  streamUrl: (mediaId: string, startS = 0) =>
-    startS > 0.05
-      ? `/api/media/${mediaId}/stream?start=${startS.toFixed(3)}`
-      : `/api/media/${mediaId}/stream`,
+  streamUrl: (mediaId: string, startS = 0, audioStream = 0) => {
+    const params = new URLSearchParams();
+    if (startS > 0.05) params.set("start", startS.toFixed(3));
+    if (audioStream > 0) params.set("audio_stream", String(audioStream));
+    const q = params.toString();
+    return q ? `/api/media/${mediaId}/stream?${q}` : `/api/media/${mediaId}/stream`;
+  },
 };

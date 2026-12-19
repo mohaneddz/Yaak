@@ -21,6 +21,8 @@ interface CinemaViewportProps {
   manifest: EditManifest | null;
   coverage: CoverageReport | null;
   safePreview: boolean;
+  /** When true (Watch mode), unanalyzed intervals are strictly concealed so unverified frames never show. */
+  enforceSafeUnanalyzed?: boolean;
   onToggleSafePreview: (next: boolean) => void;
   onTimeUpdate: (t: number) => void;
   onJumpPrevEvent: () => void;
@@ -34,6 +36,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   manifest,
   coverage,
   safePreview,
+  enforceSafeUnanalyzed = false,
   onToggleSafePreview,
   onTimeUpdate,
   onJumpPrevEvent,
@@ -45,50 +48,95 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const [volume, setVolume] = useState(0.8);
   const [muted, setMuted] = useState(false);
   const [streamOffsetS, setStreamOffsetS] = useState(0);
+  const [audioStream, setAudioStream] = useState(0);
+  // Zero-leak curtain during seek, load, or MKV transcode buffer transitions
+  const [isTransitioning, setIsTransitioning] = useState(false);
 
-  // Reset stream offset when active media changes
+  // Reset stream offset & track when active media changes
   useEffect(() => {
     setStreamOffsetS(0);
+    setAudioStream(0);
     setPlaying(false);
+    setIsTransitioning(false);
   }, [media.id]);
 
-  // Sync external seeks into video element (native seek for MP4, restart stream offset for MKV/HEVC)
+  // Sync external seeks into video element with zero-leak curtain
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
     if (media.browser_compatible) {
-      if (Math.abs(el.currentTime - currentTimeS) > 0.2) {
+      if (Math.abs(el.currentTime - currentTimeS) > 0.18) {
+        setIsTransitioning(true);
         el.currentTime = Math.max(0, Math.min(media.duration_s, currentTimeS));
       }
     } else {
       const actualT = streamOffsetS + el.currentTime;
       if (Math.abs(actualT - currentTimeS) > 0.75) {
+        setIsTransitioning(true);
         setStreamOffsetS(Math.max(0, Math.min(media.duration_s, currentTimeS)));
       }
     }
   }, [currentTimeS, media.duration_s, media.browser_compatible, streamOffsetS]);
 
-  // Apply live audio muting during manifest audio_ops & volume control
+  const inUnanalyzed =
+    !coverage ||
+    coverage.unanalyzed_intervals.some((iv) => currentTimeS >= iv.start_s && currentTimeS <= iv.end_s);
+
+  const activeSkip =
+    manifest?.skip_intervals.find((sk) => currentTimeS >= sk.start_s && currentTimeS < sk.end_s - 0.03) ??
+    null;
+
+  // Apply live audio muting during audio_ops, skip intervals, transitions, or concealed unanalyzed intervals
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
     const inAudioOp =
       manifest?.audio_ops.some((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s) ??
       false;
+    const muteForSafety = isTransitioning || activeSkip !== null || (enforceSafeUnanalyzed && inUnanalyzed);
     el.volume = volume;
-    el.muted = muted || inAudioOp;
-  }, [volume, muted, currentTimeS, manifest]);
+    el.muted = muted || inAudioOp || muteForSafety;
+  }, [volume, muted, currentTimeS, manifest, isTransitioning, activeSkip, enforceSafeUnanalyzed, inUnanalyzed]);
+
+  // High-frequency (~60 Hz) rAF sync while playing so visual masks, audio mutes, and skips
+  // engage within 1 frame (~16 ms) rather than waiting on HTML5's ~250 ms onTimeUpdate tick.
+  useEffect(() => {
+    if (!playing) return;
+    let rafId = 0;
+    const tick = () => {
+      const el = videoRef.current;
+      if (el && !el.paused) {
+        const t = media.browser_compatible ? el.currentTime : streamOffsetS + el.currentTime;
+        const hit = manifest?.skip_intervals.find((sk) => t >= sk.start_s && t < sk.end_s - 0.04);
+        if (hit) {
+          const target = Math.min(media.duration_s, hit.end_s + 0.03);
+          setIsTransitioning(true);
+          if (media.browser_compatible) {
+            el.currentTime = target;
+          } else {
+            setStreamOffsetS(target);
+          }
+          onTimeUpdate(Number(target.toFixed(3)));
+        } else {
+          onTimeUpdate(Number(Math.min(media.duration_s, t).toFixed(3)));
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [playing, media.browser_compatible, media.duration_s, streamOffsetS, manifest, onTimeUpdate]);
 
   const handleVideoTimeUpdate = () => {
     const el = videoRef.current;
     if (!el) return;
     const t = media.browser_compatible ? el.currentTime : streamOffsetS + el.currentTime;
 
-    // Auto-skip past manifest skip_intervals during playback
-    if (playing && manifest?.skip_intervals.length) {
-      const hit = manifest.skip_intervals.find((sk) => t >= sk.start_s && t < sk.end_s - 0.05);
-      if (hit) {
-        const target = Math.min(media.duration_s, hit.end_s + 0.02);
+    if (manifest?.skip_intervals.length) {
+      const hit = manifest.skip_intervals.find((sk) => t >= sk.start_s && t < sk.end_s - 0.04);
+      if (hit && playing) {
+        const target = Math.min(media.duration_s, hit.end_s + 0.03);
+        setIsTransitioning(true);
         if (media.browser_compatible) {
           el.currentTime = target;
         } else {
@@ -122,18 +170,16 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     }
   };
 
-  const inUnanalyzed =
-    !coverage ||
-    coverage.unanalyzed_intervals.some((iv) => currentTimeS >= iv.start_s && currentTimeS <= iv.end_s);
-
   const activeVisualOps =
     manifest?.visual_ops.filter((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s) ??
     [];
 
   const fullFrameBlackout = activeVisualOps.some((op) => op.action === "cover_frame");
   const fullFrameBlur = activeVisualOps.some((op) => op.action === "obscure_frame");
+  const concealUnanalyzedNow = enforceSafeUnanalyzed && inUnanalyzed;
+  const opaqueCurtainActive =
+    isTransitioning || fullFrameBlackout || activeSkip !== null || concealUnanalyzedNow;
 
-  // Compute active tracked boxes as percentages of frame dimensions
   const activeOverlayBoxes = activeVisualOps
     .filter((op) => op.action === "blur_region" || op.action === "cover_region")
     .map((op) => {
@@ -171,9 +217,18 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       >
         <video
           ref={videoRef}
-          src={api.streamUrl(media.id, media.browser_compatible ? 0 : streamOffsetS)}
+          src={api.streamUrl(
+            media.id,
+            media.browser_compatible ? 0 : streamOffsetS,
+            media.browser_compatible ? 0 : audioStream,
+          )}
           playsInline
           preload="metadata"
+          onLoadStart={() => setIsTransitioning(true)}
+          onSeeking={() => setIsTransitioning(true)}
+          onWaiting={() => setIsTransitioning(true)}
+          onCanPlay={() => setIsTransitioning(false)}
+          onSeeked={() => setIsTransitioning(false)}
           onTimeUpdate={handleVideoTimeUpdate}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
@@ -181,12 +236,31 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           onClick={togglePlay}
         />
 
-        {/* Live censorship mask overlays */}
+        {/* Live censorship mask & zero-leak safety curtain */}
         <div className="cinema-overlay-layer">
-          {fullFrameBlackout && (
-            <div style={{ position: "absolute", inset: 0, background: "#07050a" }} />
+          {opaqueCurtainActive && (
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                background: "#07050a",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "var(--text-muted)",
+                fontSize: 12.5,
+              }}
+            >
+              {concealUnanalyzedNow
+                ? "Unanalyzed interval concealed — run analysis in Studio to verify"
+                : activeSkip
+                  ? "Skipping filtered interval…"
+                  : isTransitioning
+                    ? "Seeking filtered stream…"
+                    : "Filtered frame concealed"}
+            </div>
           )}
-          {!fullFrameBlackout &&
+          {!opaqueCurtainActive &&
             activeOverlayBoxes.map((b) => (
               <div
                 key={b.key}
@@ -201,7 +275,6 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             ))}
         </div>
 
-        {/* Status pills (restrained, never cluttering) */}
         <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8 }}>
           {safePreview && (
             <div className="viewport-pill">
@@ -218,7 +291,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         </div>
       </div>
 
-      {/* Minimal transport bar matching mockup */}
+      {/* Minimal transport bar */}
       <div className="transport-bar">
         <div className="transport-group">
           <button className="icon-btn" onClick={togglePlay} title="Play / Pause (Space)">
@@ -250,6 +323,25 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             }}
             aria-label="Volume"
           />
+
+          {!media.browser_compatible && media.audio_stream_count > 1 && (
+            <select
+              value={audioStream}
+              onChange={(e) => {
+                setIsTransitioning(true);
+                setStreamOffsetS(currentTimeS);
+                setAudioStream(parseInt(e.target.value, 10) || 0);
+              }}
+              aria-label="Audio track"
+              style={{ padding: "2px 6px", fontSize: 11.5, marginLeft: 4 }}
+            >
+              {Array.from({ length: media.audio_stream_count }, (_, idx) => (
+                <option key={idx} value={idx}>
+                  Audio {idx + 1}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="timecode">

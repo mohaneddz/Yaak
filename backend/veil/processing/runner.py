@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 import cv2
 import numpy as np
@@ -23,8 +24,45 @@ from veil.detectors.subtitle_profanity import SubtitleProfanityDetector
 from veil.detectors.whisper_profanity import WhisperProfanityDetector
 from veil.jobs import job_registry
 from veil.media.probe import extract_best_embedded_subtitle
-from veil.models import AnalysisRequest, AnalysisRunRecord, EventRecord, MediaItem, TimeInterval
+from veil.models import (
+    AnalysisMode,
+    AnalysisRequest,
+    AnalysisRunRecord,
+    EventRecord,
+    MediaItem,
+    TimeInterval,
+)
+from veil.policy.manifest import merge_intervals
 from veil.processing.merger import merge_visual_detections
+
+
+@dataclass
+class ResolvedModeConfig:
+    mode: AnalysisMode
+    sample_fps: float
+    skip_frame_noref: bool
+    adaptive_refine: bool
+    refine_fps: float
+
+
+MODE_PRESETS: dict[AnalysisMode, tuple[float, bool, bool, float]] = {
+    # (sample_fps, skip_frame_noref, adaptive_refine, refine_fps)
+    AnalysisMode.FAST: (1.0, True, False, 4.0),
+    AnalysisMode.BALANCED: (2.0, True, True, 4.0),
+    AnalysisMode.THOROUGH: (2.0, False, True, 6.0),
+    AnalysisMode.CUSTOM: (2.0, False, False, 4.0),
+}
+
+
+def resolve_analysis_mode(req: AnalysisRequest) -> ResolvedModeConfig:
+    base_fps, base_skip, base_refine, base_ref_fps = MODE_PRESETS[req.analysis_mode]
+    return ResolvedModeConfig(
+        mode=req.analysis_mode,
+        sample_fps=req.sample_fps if req.sample_fps is not None else base_fps,
+        skip_frame_noref=req.skip_frame_noref if req.skip_frame_noref is not None else base_skip,
+        adaptive_refine=req.adaptive_refine if req.adaptive_refine is not None else base_refine,
+        refine_fps=req.refine_fps if req.analysis_mode == AnalysisMode.CUSTOM else base_ref_fps,
+    )
 
 
 def _hash_settings(payload: dict) -> str:
@@ -37,15 +75,16 @@ def run_analysis(
     media: MediaItem,
     req: AnalysisRequest,
     cancel_event: threading.Event | None = None,
-    stage_timings: dict[str, float] | None = None,
+    stage_timings: dict[str, float | str] | None = None,
     job_id: str | None = None,
 ) -> tuple[list[AnalysisRunRecord], list[EventRecord]]:
     """
     Execute requested detectors on a MediaItem with fingerprint/version/settings caching,
-    80x-realtime CUDA/CPU FFmpeg pipe decoding, batched visual inference, inline scene-cut
-    detection, embedded MKV subtitle auto-extraction, and live job progress updates.
+    configurable Fast/Balanced/Thorough modes, adaptive 2nd-pass full-decode refinement,
+    inline scene-cut detection, embedded MKV subtitle extraction, and live job progress.
     """
     runs: list[AnalysisRunRecord] = []
+    mode_cfg = resolve_analysis_mode(req)
 
     for detector_id in req.detector_ids:
         if cancel_event is not None and cancel_event.is_set():
@@ -171,7 +210,11 @@ def run_analysis(
         info = vis_det.info()
         scan_min_conf = min(req.min_confidence, req.uncertain_min_confidence)
         settings = {
-            "sample_fps": req.sample_fps,
+            "analysis_mode": mode_cfg.mode.value,
+            "sample_fps": mode_cfg.sample_fps,
+            "skip_frame_noref": mode_cfg.skip_frame_noref,
+            "adaptive_refine": mode_cfg.adaptive_refine,
+            "refine_fps": mode_cfg.refine_fps,
             "min_confidence": req.min_confidence,
             "uncertain_min_confidence": req.uncertain_min_confidence,
             "max_gap_s": req.max_gap_s,
@@ -192,21 +235,23 @@ def run_analysis(
         raw_dets, frame_count, last_ts_s, was_cancelled, inline_scenes, scan_profile = _scan_video_ffmpeg_pipe(
             media=media,
             detector=vis_det,
-            sample_fps=req.sample_fps,
+            sample_fps=mode_cfg.sample_fps,
             min_confidence=scan_min_conf,
+            skip_frame_noref=mode_cfg.skip_frame_noref,
             cancel_event=cancel_event,
             job_id=job_id,
         )
 
-        # Persist inline scene boundaries if none were previously detected (zero extra decode cost!)
         if not media.scene_boundaries and inline_scenes:
             db.update_media_scenes(media.id, inline_scenes)
             media.scene_boundaries = inline_scenes
 
-        job_registry.update_progress(job_id, stage="Tracking regions & merging intervals…")
-        t_merge = time.perf_counter()
+        scene_list = media.scene_boundaries if req.respect_scene_boundaries else []
         run_id = str(uuid.uuid4())
-        merged = merge_visual_detections(
+
+        # Pass 1 merge
+        t_merge = time.perf_counter()
+        pass1_events = merge_visual_detections(
             detections=raw_dets,
             media_id=media.id,
             run_id=run_id,
@@ -214,15 +259,77 @@ def run_analysis(
             duration_s=media.duration_s,
             frame_width=media.width,
             frame_height=media.height,
-            sample_fps=req.sample_fps,
+            sample_fps=mode_cfg.sample_fps,
             min_confidence=req.min_confidence,
             max_gap_s=req.max_gap_s,
             pad_s=req.pad_s,
             region_margin_pct=req.region_margin_pct,
             region_margin_px=req.region_margin_px,
-            scene_boundaries=media.scene_boundaries if req.respect_scene_boundaries else [],
+            scene_boundaries=scene_list,
         )
-        merge_ms = round((time.perf_counter() - t_merge) * 1000.0, 2)
+        merge_ms = (time.perf_counter() - t_merge) * 1000.0
+
+        # Pass 2: Adaptive full-decode refinement around detected/uncertain intervals & nearby scene cuts
+        refine_ms = 0.0
+        refine_frames = 0
+        final_events = pass1_events
+        if (
+            mode_cfg.adaptive_refine
+            and not was_cancelled
+            and len(pass1_events) > 0
+            and mode_cfg.refine_fps > mode_cfg.sample_fps
+        ):
+            job_registry.update_progress(job_id, stage="Refining detected & uncertain boundaries…")
+            t_ref = time.perf_counter()
+            refine_windows = _build_refinement_windows(
+                pass1_events,
+                scene_list,
+                media.duration_s,
+                margin_s=max(0.5, 1.0 / mode_cfg.sample_fps),
+                max_windows=24,
+            )
+            combined_dets = list(raw_dets)
+            for win in refine_windows:
+                if cancel_event is not None and cancel_event.is_set():
+                    was_cancelled = True
+                    break
+                rd, rf, _, r_cancel, _, _ = _scan_video_ffmpeg_pipe(
+                    media=media,
+                    detector=vis_det,
+                    sample_fps=mode_cfg.refine_fps,
+                    min_confidence=scan_min_conf,
+                    skip_frame_noref=False,  # Always full decode during boundary refinement!
+                    start_s=win.start_s,
+                    end_s=win.end_s,
+                    cancel_event=cancel_event,
+                    job_id=None,
+                )
+                combined_dets.extend(rd)
+                refine_frames += rf
+                if r_cancel:
+                    was_cancelled = True
+                    break
+
+            refine_ms = (time.perf_counter() - t_ref) * 1000.0
+            if not was_cancelled and refine_frames > 0:
+                t_m2 = time.perf_counter()
+                final_events = merge_visual_detections(
+                    detections=combined_dets,
+                    media_id=media.id,
+                    run_id=run_id,
+                    source_model=info.id,
+                    duration_s=media.duration_s,
+                    frame_width=media.width,
+                    frame_height=media.height,
+                    sample_fps=mode_cfg.refine_fps,
+                    min_confidence=req.min_confidence,
+                    max_gap_s=req.max_gap_s,
+                    pad_s=req.pad_s,
+                    region_margin_pct=req.region_margin_pct,
+                    region_margin_px=req.region_margin_px,
+                    scene_boundaries=scene_list,
+                )
+                merge_ms += (time.perf_counter() - t_m2) * 1000.0
 
         analyzed_end = round(min(media.duration_s, last_ts_s), 3) if was_cancelled else media.duration_s
         analyzed_intervals = (
@@ -241,27 +348,62 @@ def run_analysis(
             settings=settings,
             status="cancelled" if was_cancelled else "completed",
             cached=False,
-            event_count=len(merged),
+            event_count=len(final_events),
             duration_ms=elapsed_ms,
-            frame_count=frame_count,
+            frame_count=frame_count + refine_frames,
             analyzed_intervals=analyzed_intervals,
             created_at=utc_now(),
         )
         db.save_analysis_run(run_rec)
-        db.replace_events_for_detector(media.id, info.id, merged)
+        db.replace_events_for_detector(media.id, info.id, final_events)
         db_ms = round((time.perf_counter() - t_db) * 1000.0, 2)
 
         if stage_timings is not None:
+            stage_timings["mode"] = mode_cfg.mode.value
             stage_timings["decode_ms"] = scan_profile["decode_ms"]
             stage_timings["inference_ms"] = scan_profile["inference_ms"]
-            stage_timings["merge_track_ms"] = merge_ms
+            stage_timings["adaptive_refine_ms"] = round(refine_ms, 2)
+            stage_timings["merge_track_ms"] = round(merge_ms, 2)
             stage_timings["db_write_ms"] = db_ms
             stage_timings["decode_backend"] = scan_profile["decode_backend"]
+            stage_timings["total_frames"] = frame_count + refine_frames
 
         runs.append(run_rec)
 
     all_events = db.list_events(media.id)
     return runs, all_events
+
+
+def _build_refinement_windows(
+    events: list[EventRecord],
+    scene_boundaries: list[float],
+    duration_s: float,
+    margin_s: float = 0.6,
+    max_windows: int = 24,
+) -> list[TimeInterval]:
+    """
+    Build merged refinement windows around detected events, uncertain intervals,
+    and scene transitions adjacent to detections.
+    Note: Adaptive refinement sharpens timestamps/coverage of detected events,
+    but cannot discover isolated short events missed entirely in Pass 1.
+    """
+    raw: list[TimeInterval] = []
+    for ev in events:
+        extra = margin_s * 1.5 if ev.uncertain else margin_s
+        s = max(0.0, ev.start_s - extra)
+        e = min(duration_s, ev.end_s + extra)
+        raw.append(TimeInterval(start_s=round(s, 3), end_s=round(e, 3)))
+        # Include adjacent scene transitions within 1.5s of a detection
+        for sc in scene_boundaries:
+            if abs(sc - ev.start_s) <= 1.5 or abs(sc - ev.end_s) <= 1.5:
+                raw.append(
+                    TimeInterval(
+                        start_s=round(max(0.0, sc - 0.8), 3),
+                        end_s=round(min(duration_s, sc + 0.8), 3),
+                    )
+                )
+    merged = merge_intervals(raw, eps=0.25)
+    return merged[:max_windows]
 
 
 def _compute_scan_dims(width: int, height: int, max_width: int = 320) -> tuple[int, int]:
@@ -280,10 +422,13 @@ def _build_ffmpeg_scan_cmd(
     scan_w: int,
     scan_h: int,
     use_cuda: bool,
+    skip_frame_noref: bool,
+    start_s: float = 0.0,
+    end_s: float | None = None,
 ) -> list[str]:
-    # Skip non-reference B-frames only for low-FPS movie scanning (<= 3 fps) where
-    # it unlocks 80x realtime decoding on 10-bit 1080p HEVC without affecting coverage.
-    skip_args = ["-skip_frame", "noref"] if (sample_fps <= 3.0 and media.duration_s >= 30.0) else []
+    skip_args = ["-skip_frame", "noref"] if skip_frame_noref else []
+    seek_args = ["-ss", f"{start_s:.3f}"] if start_s > 0.0 else []
+    dur_args = ["-t", f"{max(0.1, end_s - start_s):.3f}"] if end_s is not None else []
 
     if use_cuda:
         return [
@@ -295,8 +440,10 @@ def _build_ffmpeg_scan_cmd(
             "cuda",
             "-hwaccel_output_format",
             "cuda",
+            *seek_args,
             "-i",
             media.file_path,
+            *dur_args,
             "-an",
             "-sn",
             "-vf",
@@ -315,8 +462,10 @@ def _build_ffmpeg_scan_cmd(
         *skip_args,
         "-threads",
         "0",
+        *seek_args,
         "-i",
         media.file_path,
+        *dur_args,
         "-an",
         "-sn",
         "-vf",
@@ -334,32 +483,42 @@ def _scan_video_ffmpeg_pipe(
     detector,
     sample_fps: float,
     min_confidence: float,
+    skip_frame_noref: bool = False,
+    start_s: float = 0.0,
+    end_s: float | None = None,
     cancel_event: threading.Event | None = None,
     job_id: str | None = None,
     batch_size: int = 16,
 ) -> tuple[list[RawFrameDetection], int, float, bool, list[float], dict]:
-    """
-    High-throughput FFmpeg downscaled pipe decoder + batched detector + free inline
-    scene-cut detection. Automatically uses CUDA GPU decoding + scale_cuda for HD/4K
-    videos and falls back cleanly to multi-threaded CPU FFmpeg if CUDA is unavailable.
-    """
     is_nudenet = isinstance(detector, NudeNetAdapter)
-    # Keep full resolution for small synthetic clips (<= 640px); downscale HD/4K to 320px for NudeNet
     max_w = 320 if is_nudenet else min(media.width, 640)
     scan_w, scan_h = _compute_scan_dims(media.width, media.height, max_width=max_w)
     frame_bytes = scan_w * scan_h * 3
-    total_frames_est = max(1, int(round(media.duration_s * sample_fps)))
+    span_s = (end_s - start_s) if end_s is not None else max(0.1, media.duration_s - start_s)
+    total_frames_est = max(1, int(round(span_s * sample_fps)))
 
-    # Try CUDA hardware decode on HD+ videos; fall back immediately if first frame fails
-    try_cuda = media.width >= 960 and media.duration_s >= 15.0
+    try_cuda = media.width >= 960 and span_s >= 15.0
     backends = [True, False] if try_cuda else [False]
 
     for use_cuda in backends:
-        backend_label = "ffmpeg_cuda_scale" if use_cuda else "ffmpeg_cpu_pipe"
-        cmd = _build_ffmpeg_scan_cmd(media, sample_fps, scan_w, scan_h, use_cuda=use_cuda)
+        backend_label = (
+            ("ffmpeg_cuda_noref" if skip_frame_noref else "ffmpeg_cuda_full")
+            if use_cuda
+            else ("ffmpeg_cpu_noref" if skip_frame_noref else "ffmpeg_cpu_full")
+        )
+        cmd = _build_ffmpeg_scan_cmd(
+            media,
+            sample_fps,
+            scan_w,
+            scan_h,
+            use_cuda=use_cuda,
+            skip_frame_noref=skip_frame_noref,
+            start_s=start_s,
+            end_s=end_s,
+        )
         job_registry.update_progress(
             job_id,
-            stage=f"Scanning video ({'GPU decode' if use_cuda else 'CPU decode'})…",
+            stage=f"Scanning video ({'GPU' if use_cuda else 'CPU'}, {'fast-skip' if skip_frame_noref else 'full decode'})…",
             processed_frames=0,
             total_frames_est=total_frames_est,
         )
@@ -376,7 +535,7 @@ def _scan_video_ffmpeg_pipe(
         batch_idx: list[int] = []
 
         processed = 0
-        last_ts = 0.0
+        last_ts = start_s
         was_cancelled = False
         decode_s = 0.0
         infer_s = 0.0
@@ -437,16 +596,16 @@ def _scan_video_ffmpeg_pipe(
                     break
 
                 frame = np.frombuffer(buf, dtype=np.uint8).reshape((scan_h, scan_w, 3)).copy()
-                ts = round(min(media.duration_s, (processed + 0.5) / float(sample_fps)), 3)
+                ts = round(min(media.duration_s, start_s + (processed + 0.5) / float(sample_fps)), 3)
                 last_ts = ts
 
-                # Free inline scene-cut detection (~0.04 ms/frame)
-                tiny_gray = cv2.cvtColor(frame[::4, ::4], cv2.COLOR_BGR2GRAY)
-                if prev_gray is not None:
-                    mad = float(np.mean(np.abs(tiny_gray.astype(np.int16) - prev_gray.astype(np.int16))))
-                    if mad >= 28.0 and (not inline_scenes or ts - inline_scenes[-1] >= 1.0):
-                        inline_scenes.append(ts)
-                prev_gray = tiny_gray
+                if start_s == 0.0 and end_s is None:
+                    tiny_gray = cv2.cvtColor(frame[::4, ::4], cv2.COLOR_BGR2GRAY)
+                    if prev_gray is not None:
+                        mad = float(np.mean(np.abs(tiny_gray.astype(np.int16) - prev_gray.astype(np.int16))))
+                        if mad >= 20.0 and (not inline_scenes or ts - inline_scenes[-1] >= 1.0):
+                            inline_scenes.append(ts)
+                    prev_gray = tiny_gray
 
                 batch_frames.append(frame)
                 batch_ts.append(ts)
@@ -469,7 +628,6 @@ def _scan_video_ffmpeg_pipe(
                 except subprocess.TimeoutExpired:
                     proc.kill()
 
-        # If CUDA produced 0 frames (e.g., unsupported codec on GPU), fall back to CPU automatically
         if use_cuda and processed == 0 and not was_cancelled:
             continue
 
@@ -486,4 +644,4 @@ def _scan_video_ffmpeg_pipe(
             },
         )
 
-    return [], 0, 0.0, False, [], {"decode_ms": 0.0, "inference_ms": 0.0, "decode_backend": "none"}
+    return [], 0, start_s, False, [], {"decode_ms": 0.0, "inference_ms": 0.0, "decode_backend": "none"}

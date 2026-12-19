@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronRight, ShieldCheck } from "lucide-react";
-import type { DetectorInfo } from "../types";
+import type { AnalysisMode, DetectorInfo } from "../types";
 
 export interface AnalysisSettings {
   detectorIds: string[];
+  analysisMode: AnalysisMode;
   sampleFps: number;
   minConfidence: number;
   maxGapS: number;
@@ -12,6 +13,15 @@ export interface AnalysisSettings {
   respectSceneBoundaries: boolean;
   forceRerun: boolean;
 }
+
+const MODE_DESCRIPTIONS: Record<AnalysisMode, string> = {
+  fast: "1 fps with non-reference B-frame skipping, no 2nd-pass refinement. Fastest triage; may miss <0.5s flashes.",
+  balanced:
+    "2 fps with non-reference B-frame skipping + 4 fps full-decode refinement around detected/uncertain intervals and adjacent scene cuts.",
+  thorough:
+    "Full decode (zero skipped B-frames) + 6 fps edge refinement. Highest recall for short flashes; slowest decode.",
+  custom: "Manual sample rate override with full decode.",
+};
 
 interface SettingsViewProps {
   detectors: DetectorInfo[];
@@ -137,9 +147,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Advanced analysis parameters */}
         <section className="surface-block stack" style={{ gap: 14 }}>
-          <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
-            Analysis Parameters
-          </h2>
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
+              Analysis Mode & Parameters
+            </h2>
+
+            <div className="segmented" role="group" aria-label="Analysis mode">
+              {(["fast", "balanced", "thorough"] as AnalysisMode[]).map((m) => (
+                <button
+                  key={m}
+                  className={settings.analysisMode === m ? "active" : ""}
+                  onClick={() =>
+                    onChangeSettings({
+                      analysisMode: m,
+                      sampleFps: m === "fast" ? 1 : 2,
+                    })
+                  }
+                  style={{ textTransform: "capitalize" }}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+            {MODE_DESCRIPTIONS[settings.analysisMode]}
+          </p>
 
           <div className="row" style={{ gap: 18 }}>
             <label className="field-label">

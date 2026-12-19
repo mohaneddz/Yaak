@@ -58,7 +58,8 @@ export default function App() {
 
   const [analysisSettings, setAnalysisSettings] = useState<AnalysisSettings>({
     detectorIds: ["nudenet_320n", "subtitle_profanity"],
-    sampleFps: 1,
+    analysisMode: "balanced",
+    sampleFps: 2,
     minConfidence: 0.35,
     maxGapS: 1.0,
     padS: 0.25,
@@ -256,6 +257,7 @@ export default function App() {
     try {
       const res = await api.analyzeMedia(activeMedia.id, {
         detector_ids: analysisSettings.detectorIds,
+        analysis_mode: analysisSettings.analysisMode,
         sample_fps: analysisSettings.sampleFps,
         min_confidence: analysisSettings.minConfidence,
         max_gap_s: analysisSettings.maxGapS,

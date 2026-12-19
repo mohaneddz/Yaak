@@ -92,6 +92,7 @@ export const WatchView: React.FC<WatchViewProps> = ({
           manifest={manifest}
           coverage={coverage}
           safePreview={safePreview}
+          enforceSafeUnanalyzed={true}
           onToggleSafePreview={onToggleSafePreview}
           onTimeUpdate={onTimeUpdate}
           onJumpPrevEvent={onJumpPrevEvent}

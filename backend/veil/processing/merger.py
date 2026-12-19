@@ -38,13 +38,15 @@ def merge_visual_detections(
 
     sample_period_s = 1.0 / max(0.1, sample_fps)
     # Ensure padding is at least half a sample period so missed frames between
-    # sampled timestamps are conservatively covered.
+    # sampled timestamps are conservatively covered, and ensure max_gap_s is at
+    # least 1.5x the sample period so consecutive sampled frames never fragment.
     effective_pad_s = max(pad_s, sample_period_s * 0.5)
+    effective_max_gap_s = max(max_gap_s, sample_period_s * 1.5)
 
     boundaries = sorted(scene_boundaries or [])
     tracks = build_iou_tracks(
         detections=detections,
-        max_gap_s=max_gap_s,
+        max_gap_s=effective_max_gap_s,
         scene_boundaries=boundaries,
     )
 

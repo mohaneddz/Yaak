@@ -1,59 +1,79 @@
 # Veil Benchmarks
 
-All measurements below were recorded on the target development machine using `scripts/run_benchmarks.py` and `pytest -v backend/tests/`.
+All measurements below were recorded on the target development machine using `scripts/experiment_decode_modes.py`, `scripts/benchmark_real_1080p.py`, `scripts/run_benchmarks.py`, and `pytest -v backend/tests/`.
 
 ## Environment
 - **OS:** Windows (x64)
-- **GPU:** NVIDIA GeForce RTX 4070 Laptop GPU (8188 MiB VRAM, driver 617.71, CUDA 12.2)
+- **GPU:** NVIDIA GeForce RTX 4070 Laptop GPU (8188 MiB VRAM, driver 617.71, CUDA 12.2, NVDEC hardware decode)
 - **Python:** 3.11.15 (`uv` isolated `.venv`)
-- **ONNX Runtime:** `onnxruntime==1.32.0` (`CPUExecutionProvider`)
+- **ONNX Runtime:** `onnxruntime==1.32.0` (`CPUExecutionProvider`, batched `batch_size=16`)
 - **ASR:** `faster-whisper==1.2.1` (lazy-loaded `tiny.en`, CPU `int8` fallback)
-- **FFmpeg:** `N-120493-g9a32b86307-20250804` (`libx264`, `h264_nvenc`, `aac`)
+- **FFmpeg:** `N-120493-g9a32b86307-20250804` (`cuda`/`scale_cuda`, `libx264`, `h264_nvenc`, `aac`)
 
-## Stage-by-Stage Pipeline Performance (v0.2 Hardened)
+---
 
-### 1. Short Synthetic Clip (12.0s, 640×360 @ 30 fps, 2 visual + 1 dialogue event)
+## 1. Full Decode vs. `-skip_frame noref` & Adaptive Refinement Experiment
 
-| Stage / Metric | v0.1 Baseline | v0.2 Hardened | Notes |
-| --- | --- | --- | --- |
-| FFprobe + SHA-256 fingerprint | 38.79 ms | **50.87 ms** | Deterministic head/mid/tail chunk fingerprint |
-| PySceneDetect (`ContentDetector`) | 175.92 ms | **195.03 ms** | Exact cuts at `[4.0s, 8.0s]` |
-| NudeNet 320n (`320n.onnx`, CPU) | 133.5 FPS | **123.87 FPS** (`8.07 ms/frame`) | 60 decoded frames, 0 false positives |
-| Visual decode (4 fps sample) | — | **22.76 ms** | OpenCV `grab`/`retrieve` |
-| Synthetic visual inference | — | **18.07 ms** | 4 fps sampling |
-| Tracking + temporal merge | — | **0.81 ms** | Velocity-predicted IoU + interpolation |
-| SQLite write | — | **22.08 ms** | WAL mode |
-| Warm cache hit | 3.97 ms | **4.32 ms** | Keyed by `(fingerprint, detector_id, model_version, settings_hash)` |
-| Filtered export (`libx264`) | 18.51 s | **0.352 s** | **52× faster** via single-pass `opencv_mask_pipe` |
-| Filtered export (`h264_nvenc`) | — | **0.660 s** | Slower than `libx264` on short 360p clip due to NVENC init overhead |
-| A/V sync drift (post-cut) | 16.99 ms | **17.98 ms** | `9.866s` actual vs `9.884s` expected |
+Measured on a lawful 34.0s `1280×720 @ 24 fps` **10-bit HEVC (`bframes=4`) MKV** with 8 ground-truth annotations (ranging from `0.30s` short flashes to `3.0s` moving spans and a scene-cut-adjacent event at `16.0s`) via `scripts/experiment_decode_modes.py`.
 
-### 2. Long Synthetic Clip (90.0s, 1280×720 @ 30 fps, 15 moving visual + 6 audio events)
+| Sample FPS | Decode Mode | Elapsed | Recall (TP/8) | Missed (FN) | Temporal Coverage | Mean IoU | Boundary MAE |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.5 FPS | Full decode | 289.8 ms | 37.5% (3/8) | 5 | 55.1% | 0.583 | 666.7 ms |
+| 0.5 FPS | `skip_frame noref` | 150.9 ms | 37.5% (3/8) | 5 | 55.1% | 0.583 | 666.7 ms |
+| 1.0 FPS | Full decode | 285.2 ms | 87.5% (7/8) | 1 | 91.7% | 0.724 | 250.0 ms |
+| 1.0 FPS | `skip_frame noref` | 156.5 ms | 87.5% (7/8) | 1 | 91.7% | 0.724 | 250.0 ms |
+| **2.0 FPS** | **Full decode** | 281.6 ms | **100.0% (8/8)** | **0** | **100.0%** | **0.888** | **37.5 ms** |
+| 2.0 FPS | `skip_frame noref` | 159.1 ms | 87.5% (7/8) | 1 (`0.30s` flash) | 97.3% | 0.929 | 28.6 ms |
+| 4.0 FPS | Full decode | 295.9 ms | 100.0% (8/8) | 0 | 98.2% | 0.876 | 39.1 ms |
+| 4.0 FPS | `skip_frame noref` | 183.8 ms | 100.0% (8/8) | 0 | 98.2% | 0.876 | 39.1 ms |
 
-| Stage / Metric | Measured Result | Notes |
-| --- | --- | --- |
-| Total events detected | **21** | 15 moving visual markers + 6 profanity cues |
-| Decode (`2.0 fps` sampling) | **493.76 ms** | OpenCV frame grab/retrieve across 2,700 frames |
-| Inference (synthetic visual) | **291.22 ms** | 180 sampled 720p frames |
-| Tracking + temporal merge | **2.31 ms** | 15 moving tracks with linear interpolation |
-| SQLite write | **23.41 ms** | 21 events + interpolated boxes |
-| Filtered export (`opencv_mask_pipe`, `libx264`) | **9.06 s** | ~10× realtime for 90s 720p with 15 moving blurs + 6 mutes |
-| Filtered export (`opencv_mask_pipe`, `h264_nvenc`) | **9.318 s** | No measurable gain over `libx264 veryfast` at 720p (CPU pipe bound); CPU default retained |
-| A/V sync drift | **5.0 ms** | Across full 90s 720p export |
-
-## Quality, Coverage & Evaluation Protocol
+### Adaptive 2nd-Pass Refinement (`1.5 FPS noref` Pass 1 → `4.0 FPS full decode` Pass 2 around detections & scene cuts)
+- **Boundary MAE:** improved **2.3×** (`188.8 ms` → **`82.6 ms`**)
+- **Mean IoU:** improved from `0.743` → **`0.861`**
+- **Temporal Coverage:** improved from `85.3%` → **`92.2%`**
+- **Recall:** unchanged (`75.0%` → `75.0%`)
 
 > [!IMPORTANT]
-> **Synthetic Pipeline Verification vs. Real-World Detection Accuracy**
-> Automated tests in `backend/tests/test_pipeline.py` and `backend/tests/test_hardening.py` measure pipeline reliability on **lawful, non-explicit synthetic fixtures**. Real-world labeled detection accuracy (precision/recall on explicit imagery) is explicitly marked **`unmeasured`** until evaluated against user-supplied local annotated material via `veil.evaluation.evaluate_predictions_against_annotations`.
+> **Honest Limitation of Adaptive Sampling**
+> Adaptive 2nd-pass refinement significantly sharpens timestamps, closes edge leaks, and improves temporal IoU around **already-detected events, uncertain intervals, and adjacent scene cuts**. It **cannot discover** an isolated short event (e.g., a `0.30s` flash) that was completely missed in Pass 1 because it landed between sampled timestamps or solely on dropped non-reference B-frames. Users who prioritize maximum short-flash recall should select **Thorough** mode (full decode, zero skipped B-frames).
 
-| Check | Scope | Result |
-| --- | --- | --- |
-| NudeNet 320n negative smoke test | 60 non-explicit synthetic frames | **0 false positives** (`123.87 FPS` CPU) |
-| Real-world explicit precision / recall / F1 | Labeled explicit dataset | **Unmeasured** (no explicit datasets scraped or collected) |
-| Synthetic temporal recall & coverage | Moving + static markers | **100% recall**, **≥ 95% temporal coverage** |
-| Opaque visual mask suppression (`cover_region`) | Moving synthetic marker | **≥ 98% magenta pixel suppression** |
-| Audio muting (`mute_audio`) & bleep (`bleep_audio`) | 440 Hz stereo + dual-stream audio | Muted RMS `< 0.01`, bleep RMS `> 0.05` across all audio streams |
-| Subtitle redaction & post-cut remapping | Multi-cue `.srt` across cuts | Skipped cues dropped; post-cut cues shifted within `< 50 ms` |
-| Original file immutability | Source MP4 SHA-256 | Unchanged before/after all exports |
-| Live UI end-to-end smoke test (5 views) | `127.0.0.1:5173` + `127.0.0.1:8765` | **9/9 steps passed**, 0 JS console errors, 0 HTTP 4xx/5xx errors; live export `0.576s`, `10 ms` A/V drift |
+---
+
+## 2. Real-World 1080p Media Throughput (Import + Complete Analysis Pipeline)
+
+### Instant Import Latency (`POST /api/media/ingest`)
+
+| Real Local Media | Duration / Format | Ingest Latency | Embedded Metadata |
+| --- | --- | --- | --- |
+| `The.Uprising.2026...10Bit.DDP5.1.x265.mkv` | 128.2 min, 1080p 10-bit HEVC + EAC3 | **66.1 ms** | 3 embedded SRT tracks |
+| `Better.Call.Saul.S01E01...mp4` | 53.2 min, 1080p H.264 + AAC | **65.2 ms** | Browser-native MP4 |
+| `Dark.S02E01.Anfänge...10bit.x265.mkv` | 53.9 min, 1080p 10-bit HEVC + Dual Audio | **59.8 ms** | 2 audio tracks, 26 embedded SRT tracks |
+
+### Complete Analysis Pipeline Breakdown (`scripts/benchmark_real_1080p.py`, 180s slice with real batched NudeNet 320n + CUDA decode + tracking + SQLite writes)
+
+| Media & Mode | Backend | Decode | NudeNet Inference | Track/Merge | DB Write | Slice Total | Speed vs. RT | Est. Full Episode |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Dark (1080p 10-bit HEVC MKV, 53.9m)** — `Fast` (1 fps, `noref`) | `ffmpeg_cuda_noref` | 582 ms | 1,518 ms | 0.69 ms | 24.0 ms | **2.14 s** | **84.1×** | **~38.5 s** |
+| **Dark (1080p 10-bit HEVC MKV, 53.9m)** — `Balanced` (2 fps, `noref`) | `ffmpeg_cuda_noref` | 352 ms | 2,912 ms | 0.91 ms | 26.4 ms | **3.31 s** | **54.3×** | **~59.6 s** |
+| **Dark (1080p 10-bit HEVC MKV, 53.9m)** — `Thorough` (2 fps, **full**) | `ffmpeg_cuda_full` | 410 ms | 2,979 ms | 0.97 ms | 48.7 ms | **3.46 s** | **52.0×** | **~62.2 s** |
+| **Better Call Saul (1080p H.264 MP4, 53.2m)** — `Fast` (1 fps, `noref`) | `ffmpeg_cuda_noref` | 1,399 ms | 1,380 ms | 0.50 ms | 22.4 ms | **2.82 s** | **63.9×** | **~49.9 s** |
+| **Better Call Saul (1080p H.264 MP4, 53.2m)** — `Balanced` (2 fps, `noref`) | `ffmpeg_cuda_noref` | 412 ms | 2,828 ms | 0.72 ms | 21.5 ms | **3.29 s** | **54.7×** | **~58.3 s** |
+| **Better Call Saul (1080p H.264 MP4, 53.2m)** — `Thorough` (2 fps, **full**) | `ffmpeg_cuda_full` | 2,124 ms | 2,765 ms | 0.77 ms | 21.9 ms | **4.94 s** | **36.5×** | **~87.5 s** |
+
+- **Embedded MKV SRT Extraction & Profanity Scan (full 54-min episode):** `673.8 ms` extract + `13.1 ms` profanity scan (7 events found automatically with no external `.srt`).
+- **Key Resource Trade-Off Finding:** On the RTX 4070 with NVDEC (`ffmpeg_cuda_full`), HEVC 10-bit decoding runs largely in parallel with CPU batched NudeNet inference (`~8 ms/frame`), so `Thorough` (full decode) costs only **~4% more wall time** than `Balanced` (`62.2s` vs `59.6s` on a 54-min 10-bit HEVC episode) while eliminating all B-frame blind spots! On H.264 MP4 or CPU-only machines, `skip_frame noref` yields a larger decode speedup (~1.5×–3.8×).
+
+---
+
+## 3. Filtered Export & A/V Synchronization (`scripts/run_benchmarks.py`)
+
+| Clip | Render Mode | Visual/Audio Ops | CPU (`libx264`) | GPU (`h264_nvenc`) | A/V Sync Drift |
+| --- | --- | --- | --- | --- | --- |
+| 12s 360p synthetic (`v0.1` chained FFmpeg) | `ffmpeg_filtergraph` | 1 blur + 1 mute + 1 skip | 18.51 s | — | 16.99 ms |
+| 12s 360p synthetic (`v0.2` mask pipe) | `opencv_mask_pipe` | 1 blur + 1 mute + 1 skip | **0.352 s** (**52× faster**) | 0.660 s | **17.98 ms** |
+| 90s 720p synthetic (long clip) | `opencv_mask_pipe` | 15 moving blurs + 6 mutes | **9.06 s** (~10× RT) | 9.318 s | **5.0 ms** |
+
+## 4. Quality & Evaluation Distinction
+
+> [!IMPORTANT]
+> Automated tests (`9/9` passing across `test_pipeline.py`, `test_hardening.py`, and `test_reliability_and_mkv.py`) verify pipeline mechanics on **lawful, non-explicit synthetic fixtures** (including 10-bit HEVC B-frame MKVs with dual audio and embedded SRTs). Real-world labeled detection accuracy (explicit-content precision/recall) remains honestly marked **`unmeasured`** until evaluated on user-supplied lawful annotated material via `veil.evaluation`.

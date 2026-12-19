@@ -14,6 +14,8 @@ export type PolicyAction =
 
 export type CapabilityStatus = "implemented" | "experimental" | "verification" | "planned";
 
+export type AnalysisMode = "fast" | "balanced" | "thorough" | "custom";
+
 export interface TimeInterval {
   start_s: number;
   end_s: number;

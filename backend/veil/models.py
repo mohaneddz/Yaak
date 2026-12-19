@@ -31,6 +31,13 @@ class CapabilityStatus(str, Enum):
     PLANNED = "planned"
 
 
+class AnalysisMode(str, Enum):
+    FAST = "fast"
+    BALANCED = "balanced"
+    THOROUGH = "thorough"
+    CUSTOM = "custom"
+
+
 class TimeInterval(BaseModel):
     start_s: float
     end_s: float
@@ -128,7 +135,11 @@ class CoverageReport(BaseModel):
 
 class AnalysisRequest(BaseModel):
     detector_ids: list[str] = Field(default_factory=lambda: ["nudenet_320n", "subtitle_profanity"])
-    sample_fps: float = Field(default=2.0, gt=0.0, le=30.0)
+    analysis_mode: AnalysisMode = AnalysisMode.BALANCED
+    sample_fps: float | None = Field(default=None, gt=0.0, le=30.0)
+    skip_frame_noref: bool | None = None
+    adaptive_refine: bool | None = None
+    refine_fps: float = Field(default=4.0, gt=0.5, le=30.0)
     min_confidence: float = Field(default=0.35, ge=0.05, le=1.0)
     uncertain_min_confidence: float = Field(default=0.22, ge=0.05, le=1.0)
     max_gap_s: float = Field(default=1.0, ge=0.0, le=10.0)
