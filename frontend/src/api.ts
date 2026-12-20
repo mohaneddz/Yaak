@@ -51,6 +51,29 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => apiFetch<{ status: string; version: string; local_only: boolean }>("/api/health"),
   diagnostics: () => apiFetch<SystemDiagnostics>("/api/system/diagnostics"),
+  cacheSummary: () =>
+    apiFetch<{
+      filtered_cache_bytes: number;
+      thumbnails_bytes: number;
+      subtitles_bytes: number;
+      total_bytes: number;
+    }>("/api/system/cache"),
+  clearCache: () =>
+    apiFetch<{ freed_bytes: number; total_bytes: number }>("/api/system/cache", {
+      method: "DELETE",
+    }),
+  getProfanitySettings: () =>
+    apiFetch<{ languages: string[]; custom_terms: string[] }>("/api/settings/profanity"),
+  saveProfanitySettings: (languages: string[], custom_terms: string[]) =>
+    apiFetch<{ languages: string[]; custom_terms: string[] }>("/api/settings/profanity", {
+      method: "PUT",
+      body: JSON.stringify({ languages, custom_terms }),
+    }),
+  batchReviewEvents: (event_ids: string[], review_status: ReviewStatus) =>
+    apiFetch<{ updated: number }>("/api/events/batch", {
+      method: "POST",
+      body: JSON.stringify({ event_ids, review_status }),
+    }),
   pickLocalFile: (kind: "video" | "subtitle") =>
     apiFetch<{ path: string | null; cancelled: boolean }>(
       `/api/system/pick-file?kind=${encodeURIComponent(kind)}`,

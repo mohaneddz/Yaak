@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, ShieldCheck } from "lucide-react";
+import { ChevronDown, ChevronRight, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { AnalysisMode, DetectorInfo, SystemDiagnostics } from "../types";
+import { formatBytes } from "../utils/format";
 
 export interface AnalysisSettings {
   detectorIds: string[];
@@ -49,10 +50,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [diag, setDiag] = useState<SystemDiagnostics | null>(null);
+  const [cacheInfo, setCacheInfo] = useState<{
+    filtered_cache_bytes: number;
+    thumbnails_bytes: number;
+    subtitles_bytes: number;
+    total_bytes: number;
+  } | null>(null);
+  const [profLangs, setProfLangs] = useState<string[]>(["en", "fr", "ar"]);
+  const [customTermsText, setCustomTermsText] = useState("");
+  const [profSavedMsg, setProfSavedMsg] = useState<string | null>(null);
 
   useEffect(() => {
     api.diagnostics().then(setDiag).catch(() => {});
+    api.cacheSummary().then(setCacheInfo).catch(() => {});
+    api
+      .getProfanitySettings()
+      .then((res) => {
+        setProfLangs(res.languages);
+        setCustomTermsText(res.custom_terms.join(", "));
+      })
+      .catch(() => {});
   }, []);
+
+  const handleSaveProfanity = async () => {
+    const terms = customTermsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const saved = await api.saveProfanitySettings(profLangs, terms);
+    setProfLangs(saved.languages);
+    setCustomTermsText(saved.custom_terms.join(", "));
+    setProfSavedMsg("Saved");
+    window.setTimeout(() => setProfSavedMsg(null), 2000);
+  };
+
+  const handleClearCache = async () => {
+    await api.clearCache();
+    const fresh = await api.cacheSummary();
+    setCacheInfo(fresh);
+  };
 
   const toggleDetector = (id: string, checked: boolean) => {
     const next = checked
@@ -297,6 +333,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </label>
           </div>
         </section>
+
+        {/* Custom Multilingual Profanity Dictionaries */}
+        <section className="surface-block stack" style={{ gap: 12 }}>
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
+              Profanity Dictionaries (EN / FR / AR & Custom)
+            </h2>
+            <button className="btn-lilac" onClick={handleSaveProfanity} style={{ padding: "5px 12px" }}>
+              {profSavedMsg ?? "Save Dictionary"}
+            </button>
+          </div>
+
+          <div className="row" style={{ gap: 16 }}>
+            {(["en", "fr", "ar"] as const).map((lang) => (
+              <label key={lang} className="veil-switch">
+                <input
+                  type="checkbox"
+                  checked={profLangs.includes(lang)}
+                  onChange={(e) =>
+                    setProfLangs((prev) =>
+                      e.target.checked ? Array.from(new Set([...prev, lang])) : prev.filter((l) => l !== lang),
+                    )
+                  }
+                />
+                <span className="switch-track">
+                  <span className="switch-thumb" />
+                </span>
+                <span className="mono" style={{ textTransform: "uppercase" }}>
+                  {lang}
+                </span>
+              </label>
+            ))}
+          </div>
+
+          <label className="field-label">
+            <span>Custom words or phrases (comma-separated)</span>
+            <input
+              type="text"
+              placeholder="e.g. customword1, custom phrase"
+              value={customTermsText}
+              onChange={(e) => setCustomTermsText(e.target.value)}
+            />
+          </label>
+        </section>
+
+        {/* Cache Management */}
+        {cacheInfo && (
+          <section className="surface-block row" style={{ justifyContent: "space-between" }}>
+            <div>
+              <h2 className="serif" style={{ fontSize: 20, margin: "0 0 4px" }}>
+                Local Cache Storage
+              </h2>
+              <div className="muted mono" style={{ fontSize: 12 }}>
+                Strict filtered cache: {formatBytes(cacheInfo.filtered_cache_bytes)} • Subtitles:{" "}
+                {formatBytes(cacheInfo.subtitles_bytes)} • Total: {formatBytes(cacheInfo.total_bytes)}
+              </div>
+            </div>
+            <button className="btn-danger" onClick={handleClearCache}>
+              <span className="row" style={{ gap: 6 }}>
+                <Trash2 size={13} /> Clear Filtered Cache
+              </span>
+            </button>
+          </section>
+        )}
 
         {/* System Diagnostics */}
         {diag && (

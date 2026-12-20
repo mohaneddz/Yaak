@@ -42,6 +42,7 @@ export const WatchView: React.FC<WatchViewProps> = ({
   const [strictHash, setStrictHash] = useState("");
   const [preparing, setPreparing] = useState(false);
   const [prepError, setPrepError] = useState<string | null>(null);
+  const [showTimeline, setShowTimeline] = useState(false);
 
   const manifestSig = manifest
     ? `${manifest.policy_id}:${manifest.visual_ops.length}:${manifest.audio_ops.length}:${manifest.skip_intervals.length}`
@@ -122,6 +123,14 @@ export const WatchView: React.FC<WatchViewProps> = ({
           </div>
 
           <div className="row" style={{ gap: 10 }}>
+            <button
+              className={showTimeline ? "btn-lilac" : ""}
+              onClick={() => setShowTimeline((v) => !v)}
+              style={{ fontSize: 12, padding: "5px 10px" }}
+            >
+              {showTimeline ? "Hide Events" : `Events (${events.length})`}
+            </button>
+
             <div className="segmented" role="group" aria-label="Playback filtering mode">
               <button
                 className={!strictMode ? "active" : ""}
@@ -165,20 +174,90 @@ export const WatchView: React.FC<WatchViewProps> = ({
           </div>
         )}
 
-        <CinemaViewport
-          media={media}
-          currentTimeS={currentTimeS}
-          events={events}
-          manifest={manifest}
-          coverage={coverage}
-          safePreview={safePreview}
-          enforceSafeUnanalyzed={true}
-          strictStreamUrl={strictStreamUrl}
-          onToggleSafePreview={onToggleSafePreview}
-          onTimeUpdate={onTimeUpdate}
-          onJumpPrevEvent={onJumpPrevEvent}
-          onJumpNextEvent={onJumpNextEvent}
-        />
+        {strictMode && !strictReady ? (
+          <div className="cinema-frame" style={{ minHeight: 360, flexDirection: "column", gap: 14 }}>
+            <ShieldCheck size={32} color="#b99ee2" />
+            <div className="serif" style={{ fontSize: 22 }}>
+              Strict Viewing Mode — Fail-Closed Guard
+            </div>
+            <p className="muted" style={{ maxWidth: 420, textAlign: "center", margin: 0 }}>
+              Strict mode never falls back to unfiltered playback. Prepare the cached pre-rendered
+              copy for this profile to watch.
+            </p>
+            <button className="btn-lilac" disabled={preparing} onClick={handlePrepareStrict}>
+              {preparing ? "Rendering Strict Copy…" : "Prepare Strict Copy"}
+            </button>
+          </div>
+        ) : (
+          <CinemaViewport
+            media={media}
+            currentTimeS={currentTimeS}
+            events={events}
+            manifest={manifest}
+            coverage={coverage}
+            safePreview={safePreview}
+            enforceSafeUnanalyzed={true}
+            strictStreamUrl={strictStreamUrl}
+            onToggleSafePreview={onToggleSafePreview}
+            onTimeUpdate={onTimeUpdate}
+            onJumpPrevEvent={onJumpPrevEvent}
+            onJumpNextEvent={onJumpNextEvent}
+          />
+        )}
+
+        {showTimeline && (
+          <div
+            className="surface-block"
+            style={{ margin: "0 20px", padding: "10px 14px" }}
+          >
+            <div className="row muted" style={{ justifyContent: "space-between", fontSize: 11.5, marginBottom: 6 }}>
+              <span>Filtered Event Timeline ({events.length} events)</span>
+              <span>{coverage?.coverage_summary ?? "Unscanned"}</span>
+            </div>
+            <div
+              style={{
+                position: "relative",
+                height: 18,
+                background: "var(--bg-ink)",
+                border: "1px solid var(--border-subtle)",
+                borderRadius: 6,
+                cursor: "pointer",
+                overflow: "hidden",
+              }}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                onTimeUpdate(Number((ratio * media.duration_s).toFixed(3)));
+              }}
+            >
+              {events.map((ev) => (
+                <div
+                  key={ev.id}
+                  style={{
+                    position: "absolute",
+                    top: 2,
+                    bottom: 2,
+                    left: `${(ev.start_s / Math.max(0.1, media.duration_s)) * 100}%`,
+                    width: `${Math.max(0.8, ((ev.end_s - ev.start_s) / Math.max(0.1, media.duration_s)) * 100)}%`,
+                    background: ev.uncertain ? "var(--amber)" : "var(--lilac)",
+                    opacity: ev.review_status === "rejected" ? 0.2 : 0.8,
+                    borderRadius: 3,
+                  }}
+                />
+              ))}
+              <div
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  bottom: 0,
+                  width: 2,
+                  background: "var(--text-ivory)",
+                  left: `${Math.min(100, (currentTimeS / Math.max(0.1, media.duration_s)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

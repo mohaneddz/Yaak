@@ -69,6 +69,13 @@ export default function App() {
   });
 
   const [currentTimeS, setCurrentTimeS] = useState(0);
+  const [resumeMap, setResumeMap] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("veil_resume_map") || "{}");
+    } catch {
+      return {};
+    }
+  });
   const [safePreview, setSafePreview] = useState(true);
   const [openMediaModal, setOpenMediaModal] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -365,6 +372,67 @@ export default function App() {
     }
   };
 
+  const handleTimeUpdate = useCallback(
+    (t: number) => {
+      setCurrentTimeS(t);
+      if (activeMedia && t > 1) {
+        setResumeMap((prev) => {
+          if (Math.abs((prev[activeMedia.id] ?? 0) - t) < 2.0) return prev;
+          const next = { ...prev, [activeMedia.id]: Math.round(t) };
+          try {
+            localStorage.setItem("veil_resume_map", JSON.stringify(next));
+          } catch {
+            // ignore quota errors
+          }
+          return next;
+        });
+      }
+    },
+    [activeMedia],
+  );
+
+  const handleBatchReviewEvents = async (eventIds: string[], status: ReviewStatus) => {
+    if (!activeMedia || eventIds.length === 0) return;
+    try {
+      await api.batchReviewEvents(eventIds, status);
+      const fresh = await api.listEvents(activeMedia.id);
+      setEvents(fresh);
+      await refreshManifest(activeMedia.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Batch review failed");
+    }
+  };
+
+  const handleBatchAnalyzeUnscanned = async (items: MediaItem[]) => {
+    setError(null);
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      setBusy(`Batch scanning ${i + 1}/${items.length}: ${item.filename}…`);
+      try {
+        const res = await api.analyzeMedia(item.id, {
+          detector_ids: analysisSettings.detectorIds,
+          analysis_mode: analysisSettings.analysisMode,
+          sample_fps: analysisSettings.sampleFps,
+          min_confidence: analysisSettings.minConfidence,
+          max_gap_s: analysisSettings.maxGapS,
+          pad_s: analysisSettings.padS,
+          region_margin_pct: analysisSettings.regionMarginPct,
+          respect_scene_boundaries: analysisSettings.respectSceneBoundaries,
+          force_rerun: false,
+        });
+        setCoverageMap((prev) => ({ ...prev, [item.id]: res.coverage }));
+        if (activeMedia?.id === item.id) {
+          setEvents(res.events);
+          await refreshManifest(item.id);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : `Failed scanning ${item.filename}`);
+        break;
+      }
+    }
+    setBusy(null);
+  };
+
   const handleEditEventInterval = async (ev: EventRecord, startS: number, endS: number) => {
     if (!activeMedia || endS <= startS) return;
     try {
@@ -551,15 +619,19 @@ export default function App() {
             mediaList={mediaList}
             activeMediaId={activeMedia?.id ?? null}
             coverageMap={coverageMap}
+            resumeMap={resumeMap}
+            busy={!!busy}
             onOpenMediaModal={() => setOpenMediaModal(true)}
             onSelectForStudio={async (item) => {
               await loadMediaContext(item, activePolicyId);
               setView("studio");
             }}
-            onSelectForWatch={async (item) => {
+            onSelectForWatch={async (item, resumeAt) => {
               await loadMediaContext(item, activePolicyId);
+              if (resumeAt && resumeAt > 0) setCurrentTimeS(resumeAt);
               setView("watch");
             }}
+            onBatchAnalyzeUnscanned={handleBatchAnalyzeUnscanned}
           />
         )}
 
@@ -575,7 +647,7 @@ export default function App() {
             safePreview={safePreview}
             onSelectPolicy={handleSelectPolicy}
             onToggleSafePreview={setSafePreview}
-            onTimeUpdate={setCurrentTimeS}
+            onTimeUpdate={handleTimeUpdate}
             onJumpPrevEvent={() => jumpToAdjacentEvent(-1)}
             onJumpNextEvent={() => jumpToAdjacentEvent(1)}
             onOpenMediaModal={() => setOpenMediaModal(true)}
@@ -641,10 +713,12 @@ export default function App() {
             <StudioInspector
               policy={activePolicy}
               selectedEvent={selectedEvent}
+              events={events}
               mediaFps={activeMedia?.fps ?? 30}
               mediaDuration={activeMedia?.duration_s ?? 0}
               onQuickRuleChange={handleQuickRuleChange}
               onReviewEvent={handleReviewEvent}
+              onBatchReviewEvents={handleBatchReviewEvents}
               onEditEventInterval={handleEditEventInterval}
             />
           </div>

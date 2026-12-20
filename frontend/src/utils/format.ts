@@ -37,18 +37,28 @@ export const CATEGORY_META: Record<
   nudity_partial: {
     label: "Partial Nudity",
     kind: "visual",
-    description: "Partial / upper-body exposure detections.",
+    description: "Partial / exposed torso detections (NudeNet + OpenCLIP context).",
+  },
+  kissing: {
+    label: "Kissing",
+    kind: "visual",
+    description: "Romantic kissing scenes (OpenCLIP ViT-B/32 local GPU/CPU).",
+  },
+  intimacy: {
+    label: "Intimacy",
+    kind: "visual",
+    description: "Non-explicit romantic intimacy & cuddling (OpenCLIP ViT-B/32).",
   },
   revealing_clothing: {
     label: "Revealing Clothing",
     kind: "visual",
-    description: "Experimental covered-body and midriff classes.",
+    description: "Swimwear, lingerie, and revealing outfits (NudeNet + OpenCLIP).",
     experimental: true,
   },
   profanity: {
     label: "Profanity",
     kind: "dialogue",
-    description: "Spoken or subtitled profanity intervals.",
+    description: "English, French & Arabic profanity in subtitles or Faster-Whisper ASR.",
   },
   test_marker: {
     label: "Verification Marker",
@@ -58,8 +68,7 @@ export const CATEGORY_META: Record<
 };
 
 export const PLANNED_CATEGORIES: Array<{ id: string; label: string; note: string }> = [
-  { id: "intimacy", label: "Intimacy", note: "Planned — requires dedicated temporal detector" },
-  { id: "violence", label: "Violence", note: "Planned — not yet validated" },
+  { id: "violence", label: "Violence", note: "Feasibility evaluated; not enabled until dedicated validated detector is reliable" },
 ];
 
 export const ACTION_LABELS: Record<PolicyAction, string> = {

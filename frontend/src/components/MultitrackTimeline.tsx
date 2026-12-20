@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { EyeOff, Film, Layers, MessageSquare, Sparkles } from "lucide-react";
 import type { CoverageReport, EditManifest, EventRecord } from "../types";
 import { formatShortTime, humanCategory } from "../utils/format";
@@ -31,14 +31,21 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
   onAnalyze,
 }) => {
   const safeDur = Math.max(0.1, durationS);
+  const [zoom, setZoom] = useState<1 | 2 | 4>(1);
+  const [eventFilter, setEventFilter] = useState<"all" | "uncertain">("all");
+
+  const filteredEvents = useMemo(
+    () => (eventFilter === "uncertain" ? events.filter((e) => e.uncertain) : events),
+    [events, eventFilter],
+  );
 
   const visualEvents = useMemo(
-    () => events.filter((e) => e.category !== "profanity"),
-    [events],
+    () => filteredEvents.filter((e) => e.category !== "profanity"),
+    [filteredEvents],
   );
   const dialogueEvents = useMemo(
-    () => events.filter((e) => e.category === "profanity"),
-    [events],
+    () => filteredEvents.filter((e) => e.category === "profanity"),
+    [filteredEvents],
   );
 
   const sceneSpans = useMemo(() => {
@@ -103,15 +110,34 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
           )}
         </div>
 
-        <div className="row dim" style={{ fontSize: 11, gap: 14 }}>
-          <span>Lilac = Filtered</span>
-          <span>Dashed amber = Uncertain</span>
-          <span>Hatched = Skipped</span>
-          <span>Amber bar = Unanalyzed</span>
+        <div className="row" style={{ gap: 10 }}>
+          <div className="segmented" role="group" aria-label="Event filter">
+            <button
+              className={eventFilter === "all" ? "active" : ""}
+              onClick={() => setEventFilter("all")}
+            >
+              All ({events.length})
+            </button>
+            <button
+              className={eventFilter === "uncertain" ? "active" : ""}
+              onClick={() => setEventFilter("uncertain")}
+            >
+              Uncertain ({uncertainCount})
+            </button>
+          </div>
+
+          <div className="segmented" role="group" aria-label="Timeline zoom">
+            {([1, 2, 4] as const).map((z) => (
+              <button key={z} className={zoom === z ? "active" : ""} onClick={() => setZoom(z)}>
+                {z}×
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      <div className="multitrack-grid">
+      <div style={{ overflowX: zoom > 1 ? "auto" : "hidden" }}>
+      <div className="multitrack-grid" style={{ minWidth: zoom > 1 ? `${zoom * 100}%` : undefined }}>
         {/* Ruler row */}
         <div className="ruler-corner" />
         <div className="ruler-bar" onClick={handleTrackSeek} title="Click to seek">
@@ -265,6 +291,7 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
           )}
           <div className="playhead-line" style={{ left: `${playheadPct}%` }} />
         </div>
+      </div>
       </div>
     </div>
   );

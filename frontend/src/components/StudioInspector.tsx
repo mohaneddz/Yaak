@@ -1,5 +1,5 @@
-import React from "react";
-import { AlertTriangle, Check, X } from "lucide-react";
+import React, { useState } from "react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import type { EventRecord, PolicyAction, PolicyRecord, PolicyRule, ReviewStatus } from "../types";
 import {
   ACTION_LABELS,
@@ -12,10 +12,12 @@ import {
 interface StudioInspectorProps {
   policy: PolicyRecord | null;
   selectedEvent: EventRecord | null;
+  events: EventRecord[];
   mediaFps: number;
   mediaDuration: number;
   onQuickRuleChange: (category: string, patch: Partial<PolicyRule>) => void;
   onReviewEvent: (ev: EventRecord, status: ReviewStatus) => void;
+  onBatchReviewEvents: (ids: string[], status: ReviewStatus) => void;
   onEditEventInterval: (ev: EventRecord, startS: number, endS: number) => void;
 }
 
@@ -25,15 +27,28 @@ const DIALOGUE_QUICK_ACTIONS: PolicyAction[] = ["bleep_audio", "mute_audio", "re
 export const StudioInspector: React.FC<StudioInspectorProps> = ({
   policy,
   selectedEvent,
+  events,
   mediaFps,
   mediaDuration,
   onQuickRuleChange,
   onReviewEvent,
+  onBatchReviewEvents,
   onEditEventInterval,
 }) => {
-  const orderedCategories = ["nudity_explicit", "nudity_partial", "profanity", "test_marker"].filter(
-    (c) => policy && policy.rules[c],
-  );
+  const [showTech, setShowTech] = useState(false);
+  const orderedCategories = [
+    "nudity_explicit",
+    "nudity_partial",
+    "kissing",
+    "intimacy",
+    "profanity",
+    "test_marker",
+  ].filter((c) => policy && policy.rules[c]);
+
+  const pendingIds = events.filter((e) => e.review_status === "pending").map((e) => e.id);
+  const uncertainIds = events
+    .filter((e) => e.uncertain && e.review_status === "pending")
+    .map((e) => e.id);
 
   return (
     <aside className="inspector">
@@ -221,18 +236,51 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
               </button>
             </div>
 
-            <div className="dim" style={{ fontSize: 11 }}>
-              Source: <span className="mono">{selectedEvent.source_model}</span>
-              {selectedEvent.tracked_regions.length > 0
-                ? ` • ${selectedEvent.tracked_regions.length} tracked frames`
-                : ""}
-            </div>
+            <button
+              className="btn-ghost"
+              style={{ padding: "4px 0", textAlign: "left", fontSize: 11.5 }}
+              onClick={() => setShowTech((v) => !v)}
+            >
+              <span className="row" style={{ gap: 4 }}>
+                {showTech ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span>Technical details</span>
+              </span>
+            </button>
+
+            {showTech && (
+              <div className="dim mono stack" style={{ fontSize: 11, gap: 3 }}>
+                <div>Source: {selectedEvent.source_model}</div>
+                <div>Raw label: {selectedEvent.raw_label}</div>
+                <div>Tracked frames: {selectedEvent.tracked_regions.length}</div>
+              </div>
+            )}
           </div>
         ) : (
-          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-            Select an event on the timeline to inspect its interval, review status, and filter
-            behavior.
-          </p>
+          <div className="stack" style={{ gap: 10 }}>
+            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+              Select an event on the timeline to inspect its interval, review status, and filter
+              behavior.
+            </p>
+            {pendingIds.length > 0 && (
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  style={{ flex: 1, fontSize: 11.5 }}
+                  onClick={() => onBatchReviewEvents(pendingIds, "confirmed")}
+                >
+                  Confirm all ({pendingIds.length})
+                </button>
+                {uncertainIds.length > 0 && (
+                  <button
+                    className="btn-danger"
+                    style={{ flex: 1, fontSize: 11.5 }}
+                    onClick={() => onBatchReviewEvents(uncertainIds, "rejected")}
+                  >
+                    Dismiss uncertain ({uncertainIds.length})
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </section>
     </aside>
