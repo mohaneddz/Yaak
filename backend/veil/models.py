@@ -145,8 +145,8 @@ class AnalysisRequest(BaseModel):
     skip_frame_noref: bool | None = None
     adaptive_refine: bool | None = None
     refine_fps: float = Field(default=4.0, gt=0.5, le=30.0)
-    min_confidence: float = Field(default=0.35, ge=0.05, le=1.0)
-    uncertain_min_confidence: float = Field(default=0.22, ge=0.05, le=1.0)
+    min_confidence: float = Field(default=0.45, ge=0.05, le=1.0)
+    uncertain_min_confidence: float = Field(default=0.35, ge=0.05, le=1.0)
     max_gap_s: float = Field(default=1.0, ge=0.0, le=10.0)
     pad_s: float = Field(default=0.25, ge=0.0, le=5.0)
     region_margin_pct: float = Field(default=0.12, ge=0.0, le=1.0)

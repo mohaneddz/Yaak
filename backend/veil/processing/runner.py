@@ -300,7 +300,13 @@ def run_analysis(
                 margin_s=max(0.5, 1.0 / mode_cfg.sample_fps),
                 max_windows=24,
             )
-            combined_dets = list(raw_dets)
+            # Replace Pass 1 detections inside refinement windows with the denser Pass 2 detections
+            # (prevents duplicate overlapping events from stacking Pass 1 + Pass 2 timestamps)
+            combined_dets = [
+                d
+                for d in raw_dets
+                if not any(w.start_s <= d.timestamp_s <= w.end_s for w in refine_windows)
+            ]
             for win in refine_windows:
                 if cancel_event is not None and cancel_event.is_set():
                     was_cancelled = True

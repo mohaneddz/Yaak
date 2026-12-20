@@ -1,6 +1,6 @@
 [package]
 name = "veil-desktop"
-version = "0.4.0"
+version = "0.5.0"
 description = "Veil — Local-first configurable AI media filtering studio"
 authors = ["Mohaned"]
 edition = "2021"

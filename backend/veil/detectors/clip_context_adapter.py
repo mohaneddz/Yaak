@@ -74,7 +74,7 @@ class ClipContextAdapter(VisualDetector):
         model_name: str = "ViT-B-32",
         pretrained: str = "laion2b_s34b_b79k",
         include_violence: bool = False,
-        min_margin: float = 0.015,
+        min_margin: float = 0.032,
     ) -> None:
         self.model_name = model_name
         self.pretrained = pretrained

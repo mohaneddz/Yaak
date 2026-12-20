@@ -201,6 +201,10 @@ class NudeNetAdapter(VisualDetector):
                     continue
                 category = f"other_{raw_label.lower()}"
 
+            # Prevent low-confidence skin-tone/hand hallucinations on explicit nudity
+            if category == "nudity_explicit" and scores[idx] < max(min_confidence, 0.48):
+                continue
+
             x, y, w, h = boxes[idx]
             results.append(
                 RawFrameDetection(
