@@ -5,36 +5,16 @@ import uuid
 from pathlib import Path
 import pysubs2
 
+from veil.detectors.profanity_lexicon import (
+    PROFANITY_LEXICONS,
+    build_profanity_lexicon,
+    compile_profanity_regex,
+    normalize_multilingual_text,
+)
 from veil.models import CapabilityStatus, DetectorInfo, EventRecord, ReviewStatus
 
-# Default English profanity lexicon (user-configurable per analysis run).
-# Kept focused and non-exhaustive; users can override/extend via AnalysisRequest.profanity_terms.
-DEFAULT_PROFANITY_TERMS: list[str] = [
-    "fuck",
-    "fucking",
-    "fucked",
-    "fucker",
-    "motherfucker",
-    "shit",
-    "shitting",
-    "bullshit",
-    "bitch",
-    "bitches",
-    "bastard",
-    "asshole",
-    "dickhead",
-    "cunt",
-    "damn",
-    "goddamn",
-    "hell",
-    "crap",
-    "pissed",
-    "slut",
-    "whore",
-    # Lawful synthetic test tokens so tests can use harmless placeholder words too
-    "fudgecracker",
-    "bleepword",
-]
+# Backwards-compatible export for tests/importers
+DEFAULT_PROFANITY_TERMS: list[str] = PROFANITY_LEXICONS["en"]
 
 _TAG_RE = re.compile(r"\{[^}]*\}|<[^>]+>")
 
@@ -47,28 +27,27 @@ def _clean_subtitle_text(raw: str) -> str:
 
 class SubtitleProfanityDetector:
     """
-    Subtitle-based timestamped profanity detector supporting SRT, VTT, ASS, and SSA
-    via pysubs2. Emits structured profanity events without hard-coding redaction policy.
+    Multilingual (EN/FR/AR) subtitle-based timestamped profanity detector supporting
+    SRT, VTT, ASS, and SSA via pysubs2 with accent/Arabic normalization and custom dictionaries.
     """
 
     DETECTOR_ID = "subtitle_profanity"
-    MODEL_VERSION = "pysubs2-lexicon-v1.0"
+    MODEL_VERSION = "pysubs2-multilang-v2.0"
 
     def info(self) -> DetectorInfo:
         return DetectorInfo(
             id=self.DETECTOR_ID,
-            name="Subtitle Profanity Matcher (pysubs2)",
+            name="Subtitle Profanity Matcher (EN / FR / AR)",
             modality="subtitle",
             model_version=self.MODEL_VERSION,
             license="MIT (pysubs2)",
             status=CapabilityStatus.IMPLEMENTED,
             supported_categories=["profanity"],
             raw_classes=["PROFANITY_LEXICON_MATCH"],
-            providers=["CPU (Regex/pysubs2)"],
+            providers=["CPU (Regex/pysubs2, EN/FR/AR)"],
             notes=(
-                "Parses SRT/VTT/ASS/SSA subtitle files and emits timestamped profanity events "
-                "using a configurable word-boundary lexicon. Faster-Whisper ASR is planned/optional "
-                "for media without subtitles."
+                "Parses SRT/VTT/ASS/SSA subtitle files (including auto-extracted MKV tracks) "
+                "and matches configurable English, French, Arabic, and custom profanity dictionaries."
             ),
         )
 
@@ -78,27 +57,30 @@ class SubtitleProfanityDetector:
         media_id: str,
         run_id: str,
         terms: list[str] | None = None,
+        languages: list[str] | None = None,
+        custom_terms: list[str] | None = None,
     ) -> list[EventRecord]:
         path = Path(subtitle_path)
         if not path.exists():
             raise FileNotFoundError(f"Subtitle file not found: {path}")
 
         subs = pysubs2.load(str(path), encoding="utf-8")
-        lexicon = [t.strip().lower() for t in (terms or DEFAULT_PROFANITY_TERMS) if t.strip()]
-        if not lexicon:
-            return []
-
-        pattern = re.compile(
-            r"\b(" + "|".join(re.escape(term) for term in sorted(set(lexicon), key=len, reverse=True)) + r")\b",
-            flags=re.IGNORECASE,
+        lexicon = build_profanity_lexicon(
+            languages=languages,
+            custom_terms=custom_terms,
+            override_terms=terms,
         )
+        pattern = compile_profanity_regex(lexicon)
+        if pattern is None:
+            return []
 
         events: list[EventRecord] = []
         for idx, line in enumerate(subs):
             clean = _clean_subtitle_text(line.text)
             if not clean:
                 continue
-            matches = pattern.findall(clean)
+            norm_clean = normalize_multilingual_text(clean)
+            matches = pattern.findall(norm_clean)
             if not matches:
                 continue
 
@@ -123,6 +105,7 @@ class SubtitleProfanityDetector:
                         "cue_text": clean,
                         "matched_terms": unique_terms,
                         "match_count": len(matches),
+                        "languages": languages or ["en", "fr", "ar"],
                     },
                 )
             )

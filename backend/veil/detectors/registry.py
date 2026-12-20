@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from veil.detectors.base import VisualDetector
+from veil.detectors.clip_context_adapter import ClipContextAdapter
 from veil.detectors.nudenet_adapter import NudeNetAdapter
 from veil.detectors.subtitle_profanity import SubtitleProfanityDetector
 from veil.detectors.synthetic_adapter import SyntheticMarkerDetector
@@ -13,6 +14,11 @@ from veil.models import CapabilityStatus, DetectorInfo
 @lru_cache(maxsize=1)
 def get_nudenet_detector() -> NudeNetAdapter:
     return NudeNetAdapter()
+
+
+@lru_cache(maxsize=1)
+def get_clip_context_detector() -> ClipContextAdapter:
+    return ClipContextAdapter()
 
 
 @lru_cache(maxsize=1)
@@ -33,6 +39,8 @@ def get_whisper_profanity_detector(model_size: str = "tiny.en") -> WhisperProfan
 def get_visual_detector(detector_id: str) -> VisualDetector:
     if detector_id == NudeNetAdapter.DETECTOR_ID:
         return get_nudenet_detector()
+    if detector_id == ClipContextAdapter.DETECTOR_ID:
+        return get_clip_context_detector()
     if detector_id == SyntheticMarkerDetector.DETECTOR_ID:
         return get_synthetic_detector()
     raise KeyError(f"Unknown visual detector: {detector_id}")
@@ -42,28 +50,19 @@ def list_all_detectors() -> list[DetectorInfo]:
     """Return honest capability metadata for implemented, verification, and planned detectors."""
     detectors: list[DetectorInfo] = [
         get_nudenet_detector().info(),
+        get_clip_context_detector().info(),
         get_subtitle_profanity_detector().info(),
         get_whisper_profanity_detector().info(),
         get_synthetic_detector().info(),
         DetectorInfo(
             id="violence_detector",
-            name="Graphic Violence Detector (Planned)",
+            name="Graphic Violence Detector (Experimental / Unvalidated)",
             modality="visual",
-            model_version="planned",
+            model_version="feasibility-only",
             license="TBD",
             status=CapabilityStatus.PLANNED,
             supported_categories=["graphic_violence"],
-            notes="Not yet implemented or validated.",
-        ),
-        DetectorInfo(
-            id="kissing_detector",
-            name="Kissing / Sexual Context Detector (Planned)",
-            modality="visual",
-            model_version="planned",
-            license="TBD",
-            status=CapabilityStatus.PLANNED,
-            supported_categories=["kissing", "sexual_content"],
-            notes="Not yet implemented; requires temporal action/interaction model.",
+            notes="Evaluated for feasibility via CLIP zero-shot; not enabled by default until dedicated validated detector is proven reliable.",
         ),
     ]
     return detectors

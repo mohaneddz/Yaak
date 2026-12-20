@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Any, Callable
 import pysubs2
 
-from veil.detectors.subtitle_profanity import DEFAULT_PROFANITY_TERMS
+from veil.detectors.profanity_lexicon import (
+    build_profanity_lexicon,
+    normalize_multilingual_text,
+)
 from veil.models import CapabilityStatus, DetectorInfo, EventRecord, ReviewStatus
 
 
@@ -32,7 +35,8 @@ class TranscribedSegment:
 
 
 def _normalize_token(token: str) -> str:
-    return re.sub(r"^[^a-zA-Z0-9']+|[^a-zA-Z0-9']+$", "", token).lower()
+    stripped = re.sub(r"^[^\w']+|[^\w']+$", "", token, flags=re.UNICODE)
+    return normalize_multilingual_text(stripped)
 
 
 def classify_profanity_word(
@@ -251,9 +255,17 @@ class WhisperProfanityDetector:
         media_id: str,
         run_id: str,
         terms: list[str] | None = None,
+        languages: list[str] | None = None,
+        custom_terms: list[str] | None = None,
         transcript_srt_out: Path | None = None,
     ) -> tuple[list[EventRecord], Path | None]:
-        lexicon = {t.strip().lower() for t in (terms or DEFAULT_PROFANITY_TERMS) if t.strip()}
+        lexicon = set(
+            build_profanity_lexicon(
+                languages=languages,
+                custom_terms=custom_terms,
+                override_terms=terms,
+            )
+        )
         if not lexicon:
             return [], None
 

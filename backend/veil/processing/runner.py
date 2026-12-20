@@ -14,6 +14,7 @@ import numpy as np
 from veil.config import DATA_DIR
 from veil.db import Database, utc_now
 from veil.detectors.base import RawFrameDetection
+from veil.detectors.clip_context_adapter import ClipContextAdapter
 from veil.detectors.nudenet_adapter import NudeNetAdapter
 from veil.detectors.registry import (
     get_subtitle_profanity_detector,
@@ -107,11 +108,14 @@ def run_analysis(
 
             sub_det = get_subtitle_profanity_detector()
             info = sub_det.info()
+            prof_cfg = db.get_profanity_settings()
             sub_bytes = Path(sub_path).read_bytes()
             sub_hash = hashlib.sha256(sub_bytes).hexdigest()[:16]
             settings = {
                 "subtitle_hash": sub_hash,
                 "profanity_terms": sorted(req.profanity_terms) if req.profanity_terms else "default",
+                "languages": sorted(prof_cfg["languages"]),
+                "custom_terms": sorted(prof_cfg["custom_terms"]),
             }
             settings_hash = _hash_settings(settings)
 
@@ -121,7 +125,7 @@ def run_analysis(
                     runs.append(cached)
                     continue
 
-            job_registry.update_progress(job_id, stage="Scanning subtitles for profanity…")
+            job_registry.update_progress(job_id, stage="Scanning subtitles for profanity (EN/FR/AR)…")
             t0 = time.perf_counter()
             run_id = str(uuid.uuid4())
             events = sub_det.detect_file(
@@ -129,6 +133,8 @@ def run_analysis(
                 media_id=media.id,
                 run_id=run_id,
                 terms=req.profanity_terms,
+                languages=prof_cfg["languages"],
+                custom_terms=prof_cfg["custom_terms"],
             )
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             run_rec = AnalysisRunRecord(
@@ -157,9 +163,12 @@ def run_analysis(
                 continue
             asr_det = get_whisper_profanity_detector(req.whisper_model_size)
             info = asr_det.info()
+            prof_cfg = db.get_profanity_settings()
             settings = {
                 "model_size": req.whisper_model_size,
                 "profanity_terms": sorted(req.profanity_terms) if req.profanity_terms else "default",
+                "languages": sorted(prof_cfg["languages"]),
+                "custom_terms": sorted(prof_cfg["custom_terms"]),
             }
             settings_hash = _hash_settings(settings)
 
@@ -178,6 +187,8 @@ def run_analysis(
                 media_id=media.id,
                 run_id=run_id,
                 terms=req.profanity_terms,
+                languages=prof_cfg["languages"],
+                custom_terms=prof_cfg["custom_terms"],
                 transcript_srt_out=srt_out,
             )
             if srt_written and not media.subtitle_path:
@@ -491,8 +502,8 @@ def _scan_video_ffmpeg_pipe(
     job_id: str | None = None,
     batch_size: int = 16,
 ) -> tuple[list[RawFrameDetection], int, float, bool, list[float], dict]:
-    is_nudenet = isinstance(detector, NudeNetAdapter)
-    max_w = 320 if is_nudenet else min(media.width, 640)
+    is_batched = isinstance(detector, (NudeNetAdapter, ClipContextAdapter))
+    max_w = 320 if is_batched else min(media.width, 640)
     scan_w, scan_h = _compute_scan_dims(media.width, media.height, max_width=max_w)
     frame_bytes = scan_w * scan_h * 3
     span_s = (end_s - start_s) if end_s is not None else max(0.1, media.duration_s - start_s)
@@ -548,7 +559,7 @@ def _scan_video_ffmpeg_pipe(
             if not batch_frames:
                 return
             ti0 = time.perf_counter()
-            if is_nudenet:
+            if is_batched:
                 dets = detector.detect_batch(
                     batch_frames,
                     batch_ts,

@@ -46,6 +46,21 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
         region_margin_px=8,
         blur_strength=25,
     ),
+    "kissing": PolicyRule(
+        category="kissing",
+        action=PolicyAction.SKIP_INTERVAL,
+        uncertain_action=PolicyAction.MANUAL_REVIEW,
+        min_confidence=0.45,
+        padding_s=0.2,
+    ),
+    "intimacy": PolicyRule(
+        category="intimacy",
+        action=PolicyAction.OBSCURE_FRAME,
+        uncertain_action=PolicyAction.MANUAL_REVIEW,
+        min_confidence=0.45,
+        padding_s=0.2,
+        blur_strength=30,
+    ),
     "revealing_clothing": PolicyRule(
         category="revealing_clothing",
         action=PolicyAction.IGNORE,
@@ -148,6 +163,12 @@ CREATE TABLE IF NOT EXISTS policies (
     rules_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -196,6 +217,20 @@ class Database:
                     "INSERT INTO policies (id, name, rules_json, updated_at) VALUES (?, ?, ?, ?)",
                     ("default", "Default Safe Policy", json.dumps(rules_payload), utc_now()),
                 )
+            else:
+                # Ensure newly implemented categories (kissing, intimacy) exist in default policy
+                cur_row = conn.execute("SELECT rules_json FROM policies WHERE id = 'default'").fetchone()
+                cur_rules = json.loads(cur_row["rules_json"] or "{}")
+                changed = False
+                for cat, rule in DEFAULT_POLICY_RULES.items():
+                    if cat not in cur_rules:
+                        cur_rules[cat] = rule.model_dump()
+                        changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE policies SET rules_json = ?, updated_at = ? WHERE id = 'default'",
+                        (json.dumps(cur_rules), utc_now()),
+                    )
 
     # --- Media ---
     def upsert_media(self, item: MediaItem) -> MediaItem:
@@ -512,3 +547,46 @@ class Database:
                 (policy.id, policy.name, json.dumps(payload), policy.updated_at),
             )
         return policy
+
+    # --- App Settings (Custom Profanity Dictionaries & Playback Resume) ---
+    def get_profanity_settings(self) -> dict:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'profanity_settings'"
+            ).fetchone()
+            if not row:
+                return {"languages": ["en", "fr", "ar"], "custom_terms": []}
+            data = json.loads(row["value_json"] or "{}")
+            return {
+                "languages": data.get("languages") or ["en", "fr", "ar"],
+                "custom_terms": data.get("custom_terms") or [],
+            }
+
+    def save_profanity_settings(self, languages: list[str], custom_terms: list[str]) -> dict:
+        payload = {
+            "languages": [l.strip().lower() for l in languages if l.strip()],
+            "custom_terms": [t.strip() for t in custom_terms if t.strip()],
+        }
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES ('profanity_settings', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (json.dumps(payload), utc_now()),
+            )
+        return payload
+
+    def batch_update_events(self, event_ids: list[str], review_status: ReviewStatus) -> int:
+        if not event_ids:
+            return 0
+        placeholders = ",".join("?" for _ in event_ids)
+        with self.connect() as conn:
+            cur = conn.execute(
+                f"UPDATE events SET review_status = ? WHERE id IN ({placeholders})",
+                [review_status.value, *event_ids],
+            )
+            return cur.rowcount

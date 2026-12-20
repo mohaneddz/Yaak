@@ -16,7 +16,14 @@ from veil.detectors.registry import list_all_detectors
 from veil.detectors.scene_detect import detect_scene_boundaries
 from veil.diagnostics import collect_system_diagnostics
 from veil.export.renderer import render_filtered_export
-from veil.export.strict_cache import get_cached_filtered_path, prepare_cached_filtered_media
+from veil.export.strict_cache import (
+    clear_filtered_cache,
+    get_cache_summary,
+    get_cached_filtered_path,
+    prefetch_strict_segment_async,
+    prepare_cached_filtered_media,
+    prepare_strict_segment,
+)
 from veil.jobs import job_registry
 from veil.media.probe import probe_media
 from veil.media.thumbnails import extract_preview_frame
@@ -97,6 +104,31 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     def system_diagnostics(x_veil_token: str | None = Header(default=None)) -> dict:
         _check_token(x_veil_token)
         return collect_system_diagnostics()
+
+    @app.get("/api/system/cache")
+    def system_cache(x_veil_token: str | None = Header(default=None)) -> dict:
+        _check_token(x_veil_token)
+        return get_cache_summary()
+
+    @app.delete("/api/system/cache")
+    def purge_system_cache(x_veil_token: str | None = Header(default=None)) -> dict:
+        _check_token(x_veil_token)
+        return clear_filtered_cache()
+
+    @app.get("/api/settings/profanity")
+    def get_profanity_settings(x_veil_token: str | None = Header(default=None)) -> dict:
+        _check_token(x_veil_token)
+        return database.get_profanity_settings()
+
+    @app.put("/api/settings/profanity")
+    def update_profanity_settings(
+        payload: dict,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        langs = payload.get("languages") or ["en", "fr", "ar"]
+        custom = payload.get("custom_terms") or []
+        return database.save_profanity_settings(langs, custom)
 
     @app.post("/api/system/pick-file")
     def pick_local_file(
@@ -381,8 +413,44 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         manifest = compile_edit_manifest(item, events, policy, runs=runs)
         cached_path, _ = get_cached_filtered_path(item, manifest)
         if not cached_path.exists():
-            raise HTTPException(status_code=404, detail="Strict filtered copy not prepared yet")
+            raise HTTPException(status_code=423, detail="Strict filtered copy not prepared (fail-closed)")
         return _serve_range_file(cached_path, request, "video/mp4")
+
+    @app.get("/api/media/{media_id}/strict-segment/{seg_idx}")
+    def stream_strict_segment(
+        media_id: str,
+        seg_idx: int,
+        request: Request,
+        policy_id: str = Query(default="default"),
+        segment_duration_s: float = Query(default=15.0, ge=5.0, le=60.0),
+        x_veil_token: str | None = Header(default=None),
+    ):
+        """
+        Fail-closed segmented strict playback: renders/serves a single filtered chunk
+        and prefetches seg_idx+1 in the background. Never falls back to unfiltered media.
+        """
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        policy = database.get_policy(policy_id)
+        if not policy:
+            raise HTTPException(status_code=404, detail="Policy not found")
+        events = database.list_events(media_id)
+        runs = database.list_runs_for_media(media_id)
+        manifest = compile_edit_manifest(item, events, policy, runs=runs)
+        try:
+            info = prepare_strict_segment(item, manifest, seg_idx, segment_duration_s=segment_duration_s)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=423, detail=f"Strict segment unavailable (fail-closed): {exc}") from exc
+
+        if not info.get("ready") or not info.get("file_path"):
+            raise HTTPException(status_code=204, detail="Entire segment skipped by policy")
+
+        prefetch_strict_segment_async(item, manifest, seg_idx + 1, segment_duration_s=segment_duration_s)
+        return _serve_range_file(Path(info["file_path"]), request, "video/mp4")
 
     @app.get("/api/media/{media_id}/stream")
     def stream_media(
@@ -580,6 +648,22 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         if not updated:
             raise HTTPException(status_code=404, detail="Event not found")
         return updated
+
+    @app.post("/api/events/batch")
+    def batch_events(
+        payload: dict,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        ids = payload.get("event_ids") or []
+        status_raw = payload.get("review_status")
+        try:
+            from veil.models import ReviewStatus
+            status = ReviewStatus(status_raw)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid review_status") from exc
+        updated = database.batch_update_events(ids, status)
+        return {"updated": updated}
 
     @app.get("/api/policies", response_model=list[PolicyRecord])
     def list_policies(x_veil_token: str | None = Header(default=None)) -> list[PolicyRecord]:
