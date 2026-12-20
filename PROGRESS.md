@@ -20,3 +20,11 @@
 2. **Unsupported Categories Remain Planned:** Intimacy/kissing, contextual sexual content, graphic violence, and custom user categories remain explicitly labeled `Planned` (disabled in UI). `revealing_clothing` remains experimental.
 3. **Sub-250ms Flashes & Sampling Limits:** Even `High-Frequency (4 fps)` samples every `250 ms`; single-frame subliminal flashes (< 250 ms) are not guaranteed to be caught by sampled visual detection.
 4. **Live Watch Mode Audio Bleep:** Live Overlay mode mutes audio during profanity intervals; use **Strict (Pre-rendered)** mode or **Export** for baked 1 kHz bleep tones.
+
+
+## v0.5.1 — Independent Validation & O(1) Long-Form Strict Playback (2026-12-20)
+- Completed blind independent validation of frozen `v0.5.0` (`047ae83`) on 22 brand-new, disjoint YouTube clips (`D:\Downloads\VEIL\09_Independent_Validation\`).
+- Fixed late-segment strict playback rendering from O(N) frame-0 decode to **O(1)** input-side FFmpeg `-ss` `segment_window` piping (`renderer.py`, `strict_cache.py`), verified at minute 100 of a 2.1-hour 10-bit HEVC film (`4.69 s` cold render, `1.94 ms` warm hit, `15 ms` drift).
+- Integrated dev-calibrated binary contrastive swimwear gate into `ClipContextAdapter` (`0.75 → 1.00` blind held-out F1, zero extra VRAM); rejected dedicated torso head (`0/2` dev recall); set `intimacy` default policy to `IGNORE` (experimental, disabled by default).
+- Audited all 6 `v0.5.0` exports (documenting 3 empty-manifest exports from the earlier benchmark script) and verified `9/9` freshly rendered all-action exports.
+- Automated regression suite expanded to `14/14` passing tests (`19.78 s`).

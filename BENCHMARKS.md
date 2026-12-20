@@ -91,3 +91,39 @@ Testing 3 short flashes (`250 ms` and `400 ms`) across 5 sampling-phase offsets 
 
 > [!IMPORTANT]
 > Automated tests (`9/9` passing across `test_pipeline.py`, `test_hardening.py`, and `test_reliability_and_mkv.py`) verify pipeline mechanics on **lawful, non-explicit synthetic fixtures** (including 10-bit HEVC B-frame MKVs with dual audio and embedded SRTs). Real-world labeled detection accuracy (explicit-content precision/recall) remains honestly marked **`unmeasured`** until evaluated on user-supplied lawful annotated material via `veil.evaluation`.
+
+
+---
+
+## Independent Held-Out Validation (`v0.5.0` Frozen → `v0.5.1`, 2026-12-20)
+
+Full report & artifacts: `D:\Downloads\VEIL\09_Independent_Validation\07_Reports\INDEPENDENT_VALIDATION_REPORT.md`
+
+### 1. Frozen `v0.5.0` Blind Held-Out Results (22 Disjoint Unseen YouTube Clips)
+- **Zero tuning on held-out set** (frozen snapshot `frozen_config_v050.json`, commit `047ae83`).
+- **Kissing:** Clip P `0.75`, R `1.00`, **F1 `0.857`** (`3 TP, 1 FP, 0 FN, 18 TN`; `7 TP / 2 FP` events).
+- **Intimacy:** Clip P `1.00`, R `0.333`, **F1 `0.500`** (`1 TP, 0 FP, 2 FN, 19 TN`). Demoted to `IGNORE` (experimental, disabled by default) in `v0.5.1`.
+- **Revealing Clothing (frozen `v0.5.0`):** Clip P `0.60`, R `1.00`, **F1 `0.750`** (`3 TP, 2 FP, 0 FN, 17 TN`).
+- **Partial Nudity / Torso:** Clip P `1.00`, R `0.667`, **F1 `0.800`** (`2 TP, 0 FP, 1 FN, 19 TN`).
+- **Profanity (Whisper Tiny ASR):** Clip P `1.00`, R `0.500`, **F1 `0.667`** (`2 TP, 0 FP, 2 FN, 18 TN`).
+- **Negative controls (6 clips):** `1/6` (`16.7%`) false-censored under default policy (`ho_21_neg_baking` close-up pasta/hands triggered 1 NudeNet `nudity_explicit` FP).
+- **Explicit nudity:** Remains `unmeasured` on public YouTube scope (verified on synthetic fixtures only).
+- **System telemetry (22 clips, 51 s):** Peak VRAM `899.3 MB`, RAM `1633.1 MB`, CPU `430.2%`.
+
+### 2. Dedicated Lightweight Classifier Investigation (Dev-Calibrated → Blind Held-Out)
+- **Dedicated Swimwear Binary Contrastive OpenCLIP Head (`margin >= 0.055`, dev-calibrated):**
+  - Dev (21 clips): P `1.00`, R `1.00`, F1 `1.00` (`2 TP, 0 FP`).
+  - Blind Held-Out (22 clips): P `1.00`, R `1.00`, **F1 `1.00`** (`3 TP, 0 FP, 19 TN`) vs `0.75` frozen `v0.5.0`.
+  - **Integrated** into `ClipContextAdapter` (zero extra VRAM); category kept `IGNORE` (opt-in experimental) by default.
+- **Dedicated Torso Binary Contrastive OpenCLIP Head:**
+  - Dev: `0/2` recall (`F1 0.00`); Blind Held-Out: `F1 0.80` (no gain over NudeNet). **Rejected**; kept `nudity_partial` on `MANUAL_REVIEW`.
+
+### 3. Long-Form 2.1-Hour Film Strict Segmented Playback (`The.Uprising.2026...mkv`, 128.2 min, 513 × 15 s segments)
+- Fixed O(N)→O(1) late-segment seeking via `segment_window` + input-side FFmpeg `-ss` raw pipe (`renderer.py`, `strict_cache.py`).
+- **Ingest:** `96.5 ms`.
+- **Cold segment renders:** `seg 0` (`00:00`, cover) `5.645 s` (`15.02 ms` drift), `seg 160` (`40:00`, cover) `6.257 s`, `seg 161` (`40:15`, 3 s skip) `4.018 s` (`12.012 s` output, `10.0 ms` drift), `seg 400` (`100:00`, mute) `4.693 s` (`15.0 ms` drift).
+- **Warm cache hits:** `0.69–1.94 ms`.
+- **Dual-audio MKV (`Dark.S02E01...mkv`, `seg 60`):** `2.949 s`, preserves `2/2` audio streams.
+- **Fail-closed:** Unprepared `/filtered-stream` returns HTTP `423 Locked`; policy edits invalidate cache hash.
+- **Cache growth:** `30.94 MB` for 4 segments (~`3.87 GB` estimated for full 2.1h film); sustained CPU `38.5%`, RAM `27.7 MB`.
+- **All-action verification:** `9/9` supported censorship actions freshly exported & verified (`04_All_Action_Exports/`); `14/14` pytest regression tests pass in `19.78 s`.
