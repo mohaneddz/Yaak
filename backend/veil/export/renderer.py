@@ -298,14 +298,15 @@ def render_filtered_export(
     output_filename: str | None = None,
     prefer_nvenc: bool = False,
     cancel_event: threading.Event | None = None,
+    segment_window: tuple[float, float] | None = None,
 ) -> ExportResult:
     """
     Render a non-destructive filtered video export + manifest JSON + remapped
     subtitles (if present), then probe the output to verify A/V synchronization.
 
-    Uses a scalable single-pass OpenCV masked video pipe -> FFmpeg whenever
-    visual masking operations are present, preventing FFmpeg filtergraph blowup
-    regardless of event count or overlapping regions.
+    When `segment_window=(seg_start, seg_end)` is provided (used by segmented Strict
+    Playback), performs fast input-side seeking (`-ss`) so rendering a 15s chunk at
+    minute 90 of a 2-hour 10-bit HEVC film takes ~1s instead of decoding from 00:00.
     """
     out_dir = (output_dir or EXPORT_DIR).resolve()
     export_id = str(uuid.uuid4())[:8]
@@ -314,6 +315,9 @@ def render_filtered_export(
 
     if not manifest.keep_segments:
         raise ValueError("Policy skips the entire video; at least one kept segment is required to export.")
+
+    seg_start_s = round(segment_window[0], 3) if segment_window else 0.0
+    seg_dur_s = round(max(0.1, segment_window[1] - segment_window[0]), 3) if segment_window else None
 
     use_opencv_pipe = len(manifest.visual_ops) > 0
     render_mode = "opencv_mask_pipe" if use_opencv_pipe else "ffmpeg_direct"
@@ -338,9 +342,17 @@ def render_filtered_export(
                 "-s", f"{media.width}x{media.height}",
                 "-r", f"{media.fps:.6f}",
                 "-i", "pipe:0",
-                "-i", media.file_path,
             ])
+            if seg_start_s > 0.0:
+                cmd.extend(["-ss", f"{seg_start_s:.3f}"])
+            if seg_dur_s is not None:
+                cmd.extend(["-t", f"{seg_dur_s:.3f}"])
+            cmd.extend(["-i", media.file_path])
         else:
+            if seg_start_s > 0.0:
+                cmd.extend(["-ss", f"{seg_start_s:.3f}"])
+            if seg_dur_s is not None:
+                cmd.extend(["-t", f"{seg_dur_s:.3f}"])
             cmd.extend(["-i", media.file_path])
 
         if filter_complex:
@@ -360,7 +372,15 @@ def render_filtered_export(
         cmd.extend(["-movflags", "+faststart", str(output_video)])
 
         if use_opencv_pipe:
-            _run_opencv_pipe_ffmpeg(cmd, media, manifest.visual_ops, output_video, cancel_event)
+            _run_opencv_pipe_ffmpeg(
+                cmd,
+                media,
+                manifest.visual_ops,
+                output_video,
+                cancel_event,
+                seg_start_s=seg_start_s,
+                seg_dur_s=seg_dur_s,
+            )
         else:
             _run_direct_ffmpeg(cmd, output_video, cancel_event)
 
@@ -429,10 +449,23 @@ def _run_opencv_pipe_ffmpeg(
     visual_ops: list[VisualOperation],
     output_video: Path,
     cancel_event: threading.Event | None,
+    seg_start_s: float = 0.0,
+    seg_dur_s: float | None = None,
 ) -> None:
-    cap = cv2.VideoCapture(media.file_path)
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open source video for masked export: {media.file_path}")
+    # Fast FFmpeg input-side raw decoder handles 10-bit HEVC, Unicode paths, and O(1) seeking
+    dec_cmd = ["ffmpeg", "-v", "error"]
+    if seg_start_s > 0.0:
+        dec_cmd.extend(["-ss", f"{seg_start_s:.3f}"])
+    dec_cmd.extend(["-i", media.file_path])
+    if seg_dur_s is not None:
+        dec_cmd.extend(["-t", f"{seg_dur_s:.3f}"])
+    dec_cmd.extend([
+        "-an", "-sn",
+        "-vf", f"scale={media.width}:{media.height}",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ])
+    dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert dec_proc.stdout is not None
 
     proc = subprocess.Popen(
         cmd,
@@ -441,7 +474,8 @@ def _run_opencv_pipe_ffmpeg(
         stderr=subprocess.PIPE,
     )
     assert proc.stdin is not None
-    native_fps = cap.get(cv2.CAP_PROP_FPS) or media.fps or 30.0
+    native_fps = media.fps or 30.0
+    frame_bytes = media.width * media.height * 3
     frame_idx = 0
     cancelled = False
 
@@ -450,11 +484,10 @@ def _run_opencv_pipe_ffmpeg(
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 break
-            ok, frame = cap.read()
-            if not ok or frame is None:
+            buf = dec_proc.stdout.read(frame_bytes)
+            if len(buf) < frame_bytes:
                 break
-            if frame.shape[1] != media.width or frame.shape[0] != media.height:
-                frame = cv2.resize(frame, (media.width, media.height))
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape((media.height, media.width, 3)).copy()
             t = frame_idx / float(native_fps)
             masked = apply_visual_ops_to_frame(frame, t, visual_ops)
             try:
@@ -463,7 +496,16 @@ def _run_opencv_pipe_ffmpeg(
                 break
             frame_idx += 1
     finally:
-        cap.release()
+        try:
+            dec_proc.stdout.close()
+        except Exception:
+            pass
+        if dec_proc.poll() is None:
+            dec_proc.terminate()
+            try:
+                dec_proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                dec_proc.kill()
         try:
             proc.stdin.close()
         except Exception:

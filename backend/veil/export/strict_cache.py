@@ -94,24 +94,59 @@ def _slice_manifest_for_segment(
     seg_end_s: float,
 ) -> EditManifest:
     """
-    Construct a sub-manifest covering only [seg_start_s, seg_end_s] on the source
-    timeline (intersecting keep_segments with [seg_start_s, seg_end_s]).
+    Construct a local-time [0, seg_len] sub-manifest covering [seg_start_s, seg_end_s]
+    so FFmpeg can fast-seek directly to seg_start_s in O(1) time even at minute 100 of a 2h film.
     """
+    seg_len = round(max(0.1, seg_end_s - seg_start_s), 3)
     kept: list[TimeInterval] = []
     for k in manifest.keep_segments:
         s = max(seg_start_s, k.start_s)
         e = min(seg_end_s, k.end_s)
         if e - s > 0.04:
-            kept.append(TimeInterval(start_s=round(s, 3), end_s=round(e, 3)))
+            kept.append(TimeInterval(start_s=round(s - seg_start_s, 3), end_s=round(e - seg_start_s, 3)))
 
-    vis_ops = [op for op in manifest.visual_ops if op.end_s > seg_start_s and op.start_s < seg_end_s]
-    aud_ops = [op for op in manifest.audio_ops if op.end_s > seg_start_s and op.start_s < seg_end_s]
+    skips: list[TimeInterval] = []
+    for sk in manifest.skip_intervals:
+        s = max(seg_start_s, sk.start_s)
+        e = min(seg_end_s, sk.end_s)
+        if e - s > 0.04:
+            skips.append(TimeInterval(start_s=round(s - seg_start_s, 3), end_s=round(e - seg_start_s, 3)))
+
+    vis_ops = []
+    for op in manifest.visual_ops:
+        if op.end_s > seg_start_s and op.start_s < seg_end_s:
+            shifted_regions = [
+                b.model_copy(update={"timestamp_s": round(max(0.0, b.timestamp_s - seg_start_s), 3)})
+                for b in op.regions
+                if b.timestamp_s >= seg_start_s - 0.5 and b.timestamp_s <= seg_end_s + 0.5
+            ]
+            vis_ops.append(
+                op.model_copy(
+                    update={
+                        "start_s": round(max(0.0, op.start_s - seg_start_s), 3),
+                        "end_s": round(min(seg_len, op.end_s - seg_start_s), 3),
+                        "regions": shifted_regions,
+                    }
+                )
+            )
+
+    aud_ops = [
+        op.model_copy(
+            update={
+                "start_s": round(max(0.0, op.start_s - seg_start_s), 3),
+                "end_s": round(min(seg_len, op.end_s - seg_start_s), 3),
+            }
+        )
+        for op in manifest.audio_ops
+        if op.end_s > seg_start_s and op.start_s < seg_end_s
+    ]
 
     return manifest.model_copy(
         update={
+            "source_duration_s": seg_len,
             "visual_ops": vis_ops,
             "audio_ops": aud_ops,
-            "skip_intervals": [TimeInterval(start_s=0.0, end_s=seg_start_s)] if seg_start_s > 0 else manifest.skip_intervals,
+            "skip_intervals": skips,
             "keep_segments": kept,
             "expected_output_duration_s": round(sum(k.end_s - k.start_s for k in kept), 3),
         }
@@ -173,6 +208,7 @@ def prepare_strict_segment(
             output_dir=seg_dir,
             output_filename=seg_file.name,
             prefer_nvenc=False,
+            segment_window=(seg_start, seg_end),
         )
         return {
             "ready": True,

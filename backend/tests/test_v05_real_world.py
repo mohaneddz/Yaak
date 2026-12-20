@@ -95,13 +95,20 @@ def test_strict_fail_closed_423_segmented_playback_and_cache_purge(tmp_path):
     r_locked = client.get(f"/api/media/{mid}/filtered-stream?policy_id=default")
     assert r_locked.status_code == 423
 
-    # Segmented strict playback renders & streams segment 0 with HTTP 206
-    r_seg = client.get(
+    # Segmented strict playback renders & streams segment 0 and segment 1 (O(1) segment_window seek) with HTTP 206
+    r_seg0 = client.get(
         f"/api/media/{mid}/strict-segment/0?policy_id=default&segment_duration_s=5",
         headers={"Range": "bytes=0-511"},
     )
-    assert r_seg.status_code == 206
-    assert len(r_seg.content) == 512
+    assert r_seg0.status_code == 206
+    assert len(r_seg0.content) == 512
+
+    r_seg1 = client.get(
+        f"/api/media/{mid}/strict-segment/1?policy_id=default&segment_duration_s=5",
+        headers={"Range": "bytes=0-511"},
+    )
+    assert r_seg1.status_code == 206
+    assert len(r_seg1.content) == 512
 
     # Cache summary & purge
     c1 = client.get("/api/system/cache").json()
