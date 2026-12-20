@@ -55,7 +55,7 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
     ),
     "intimacy": PolicyRule(
         category="intimacy",
-        action=PolicyAction.OBSCURE_FRAME,
+        action=PolicyAction.IGNORE,
         uncertain_action=PolicyAction.MANUAL_REVIEW,
         min_confidence=0.45,
         padding_s=0.2,

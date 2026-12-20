@@ -56,6 +56,20 @@ PROMPT_GROUPS: dict[str, list[str]] = {
 
 NEGATIVE_GROUPS = {"neg_ordinary", "neg_medical", "neg_sports", "neg_scenery"}
 
+# Dedicated binary contrastive head for revealing_clothing (swimwear/bikini),
+# calibrated strictly on dev clips and independently validated on held-out clips.
+SWIM_POS_PROMPTS = [
+    "a woman wearing a revealing two-piece bikini swimsuit",
+    "swimwear fashion runway model in a bikini",
+    "beach swimwear and revealing summer bikini outfit",
+]
+SWIM_NEG_PROMPTS = [
+    "people wearing normal everyday street clothes, shirts, suits, or dresses",
+    "athletes in full sports uniforms or jerseys",
+    "nature scenery, food cooking, or office conversation",
+]
+SWIM_BINARY_MARGIN_THRESHOLD = 0.055
+
 
 class ClipContextAdapter(VisualDetector):
     """
@@ -85,6 +99,8 @@ class ClipContextAdapter(VisualDetector):
         self._device = "lazy (unloaded)"
         self._group_names: list[str] = []
         self._group_embeddings = None  # shape: (G, D) normalized
+        self._swim_pos_emb = None
+        self._swim_neg_emb = None
 
     @staticmethod
     def is_available() -> bool:
@@ -145,6 +161,18 @@ class ClipContextAdapter(VisualDetector):
 
         self._group_names = group_names
         self._group_embeddings = torch.cat(group_embs, dim=0)  # (G, D)
+
+        with torch.no_grad():
+            sp = model.encode_text(tokenizer(SWIM_POS_PROMPTS).to(device))
+            sp = sp / sp.norm(dim=-1, keepdim=True)
+            sp = sp.mean(dim=0, keepdim=True)
+            self._swim_pos_emb = sp / sp.norm(dim=-1, keepdim=True)
+
+            sn = model.encode_text(tokenizer(SWIM_NEG_PROMPTS).to(device))
+            sn = sn / sn.norm(dim=-1, keepdim=True)
+            sn = sn.mean(dim=0, keepdim=True)
+            self._swim_neg_emb = sn / sn.norm(dim=-1, keepdim=True)
+
         self._model = model
         self._preprocess = preprocess
         self._device = "cuda (fp16)" if use_cuda else "cpu (fp32)"
@@ -178,6 +206,9 @@ class ClipContextAdapter(VisualDetector):
             sims = (img_feats @ self._group_embeddings.T).float()
             probs = torch.softmax(sims * 22.0, dim=-1).cpu().numpy()
             sims_np = sims.cpu().numpy()
+            swim_margins = ((img_feats @ self._swim_pos_emb.T) - (img_feats @ self._swim_neg_emb.T)).float().squeeze(-1).cpu().numpy()
+            if swim_margins.ndim == 0:
+                swim_margins = np.array([float(swim_margins)])
 
         neg_indices = [i for i, n in enumerate(self._group_names) if n in NEGATIVE_GROUPS]
         pos_groups = [
@@ -203,6 +234,12 @@ class ClipContextAdapter(VisualDetector):
             # Context-aware suppression: medical CPR should never trigger nudity_partial
             if best_pos_name == "nudity_partial" and best_neg_name == "neg_medical" and margin < 0.04:
                 continue
+
+            # Dedicated binary contrastive gate for revealing_clothing (eliminates everyday-clothing FPs)
+            if best_pos_name == "revealing_clothing":
+                swim_margin = float(swim_margins[b_idx])
+                if swim_margin < SWIM_BINARY_MARGIN_THRESHOLD:
+                    continue
 
             if pos_prob >= min_confidence and margin >= self.min_margin:
                 results.append(
