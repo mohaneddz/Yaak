@@ -91,6 +91,46 @@ def merge_visual_detections(
             pad_end_s=padded_end,
         )
 
+        # Build parallel smoothed whole-person trajectory when PersonSegmenter attached person_box metadata
+        person_regions_dicts: list[dict] = []
+        person_dets = [d for d in track.detections if d.metadata.get("person_box")]
+        if person_dets:
+            from veil.processing.tracker import BoxKalmanFilter, Track
+            p_raw: list[RawFrameDetection] = []
+            for pd in person_dets:
+                pb = pd.metadata["person_box"]
+                p_raw.append(
+                    RawFrameDetection(
+                        timestamp_s=pd.timestamp_s,
+                        frame_index=pd.frame_index,
+                        category=pd.category,
+                        raw_label=pd.raw_label,
+                        confidence=float(pd.metadata.get("person_confidence", pd.confidence)),
+                        box=(int(pb[0]), int(pb[1]), int(pb[2]), int(pb[3])),
+                    )
+                )
+            p_kf = BoxKalmanFilter(p_raw[0].box, p_raw[0].timestamp_s)  # type: ignore[arg-type]
+            for pr in p_raw[1:]:
+                p_kf.update(pr.box, pr.timestamp_s, confidence=pr.confidence)  # type: ignore[arg-type]
+            p_track = Track(category=track.category, raw_label=track.raw_label, track_id=track.track_id, detections=p_raw, kalman=p_kf)
+            p_interp = smooth_and_interpolate_track(
+                track=p_track,
+                step_s=interpolate_step_s,
+                margin_pct=0.05,
+                margin_px=6,
+                frame_width=frame_width,
+                frame_height=frame_height,
+                pad_start_s=padded_start,
+                pad_end_s=padded_end,
+            )
+            person_regions_dicts = [b.model_dump() for b in p_interp]
+            person_localized_ratio = round(
+                sum(1 for d in person_dets if d.metadata.get("person_localized")) / float(len(person_dets)),
+                3,
+            )
+        else:
+            person_localized_ratio = 0.0
+
         # Diagnostics: tracking smoothness, velocity jitter & occlusion gaps
         key_boxes = [b for b in interpolated if not b.interpolated]
         jitter_px = 0.0
@@ -144,6 +184,8 @@ def merge_visual_detections(
                 metadata={
                     "track_id": track.track_id,
                     "person_id": track.person_id,
+                    "person_regions": person_regions_dicts,
+                    "person_localized_ratio": person_localized_ratio,
                     "tracking_confidence": tracking_conf,
                     "low_conf_recovered": track.low_conf_recovered_count,
                     "raw_labels": raw_labels,

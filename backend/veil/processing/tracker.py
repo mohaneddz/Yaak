@@ -669,11 +669,26 @@ def interpolate_tracked_boxes(
 
     if pad_start_s is not None and pad_start_s < deduped[0].timestamp_s - 1e-3:
         first = deduped[0]
+        # Pre-onset backward velocity projection recovers entering fast-moving subjects
+        px, py = first.x, first.y
+        if len(deduped) >= 2:
+            nxt = deduped[1]
+            dt_vel = nxt.timestamp_s - first.timestamp_s
+            dt_back = min(0.5, first.timestamp_s - pad_start_s)
+            if dt_vel > 1e-3:
+                vx = (nxt.x - first.x) / dt_vel
+                vy = (nxt.y - first.y) / dt_vel
+                px = int(round(first.x - vx * dt_back * 0.65))
+                py = int(round(first.y - vy * dt_back * 0.65))
+                if frame_width is not None:
+                    px = max(0, min(px, frame_width - first.w))
+                if frame_height is not None:
+                    py = max(0, min(py, frame_height - first.h))
         result.append(
             TrackedBox(
                 timestamp_s=round(pad_start_s, 3),
-                x=first.x,
-                y=first.y,
+                x=px,
+                y=py,
                 w=first.w,
                 h=first.h,
                 confidence=first.confidence,

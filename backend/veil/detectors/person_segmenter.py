@@ -228,21 +228,47 @@ class PersonSegmenterAdapter:
 
             if best_p is not None:
                 det.metadata["person_localized"] = True
+                det.metadata["localization_reliable"] = True
                 det.metadata["person_id"] = best_p.person_id
                 det.metadata["person_box"] = list(best_p.box)
                 det.metadata["person_confidence"] = best_p.confidence
+                det.metadata["person_mask_area_ratio"] = best_p.mask_area_ratio
                 det.metadata["anatomical_box"] = list(det.box)
             else:
                 det.metadata["person_localized"] = False
-                # Conservative expanded fallback box (1.8x around anatomical region)
                 ax, ay, aw, ah = det.box
-                ex = int(round(aw * 0.45))
-                ey = int(round(ah * 0.65))
-                fx1 = max(0, ax - ex)
-                fy1 = max(0, ay - ey)
-                fx2 = min(frame_width, ax + aw + ex)
-                fy2 = min(frame_height, ay + ah + ey)
-                det.metadata["person_box"] = [fx1, fy1, max(2, fx2 - fx1), max(2, fy2 - fy1)]
+                area_frac = (aw * ah) / float(max(1, frame_width * frame_height))
+                # Close-up / unusual pose fallback: if anatomical evidence dominates frame, escalate conservatively
+                if area_frac >= 0.28:
+                    det.metadata["localization_reliable"] = False
+                    det.metadata["closeup_fallback"] = True
+                    det.metadata["person_box"] = [0, 0, frame_width, frame_height]
+                else:
+                    det.metadata["localization_reliable"] = False
+                    ex = int(round(aw * 0.55))
+                    ey = int(round(ah * 0.75))
+                    fx1 = max(0, ax - ex)
+                    fy1 = max(0, ay - ey)
+                    fx2 = min(frame_width, ax + aw + ex)
+                    fy2 = min(frame_height, ay + ah + ey)
+                    det.metadata["person_box"] = [fx1, fy1, max(2, fx2 - fx1), max(2, fy2 - fy1)]
                 det.metadata["anatomical_box"] = list(det.box)
+
+        # Merge multiple sensitive detections belonging to the SAME person_id on this frame
+        # so they share a unified, non-fragmented whole-person box
+        by_pid: dict[int, list[RawFrameDetection]] = {}
+        for det in anatomical_dets:
+            pid = det.metadata.get("person_id")
+            if pid is not None and det.metadata.get("person_box"):
+                by_pid.setdefault(int(pid), []).append(det)
+        for pid, grp in by_pid.items():
+            if len(grp) > 1:
+                x1 = min(d.metadata["person_box"][0] for d in grp)
+                y1 = min(d.metadata["person_box"][1] for d in grp)
+                x2 = max(d.metadata["person_box"][0] + d.metadata["person_box"][2] for d in grp)
+                y2 = max(d.metadata["person_box"][1] + d.metadata["person_box"][3] for d in grp)
+                unified = [x1, y1, max(2, x2 - x1), max(2, y2 - y1)]
+                for d in grp:
+                    d.metadata["person_box"] = unified
 
         return anatomical_dets
