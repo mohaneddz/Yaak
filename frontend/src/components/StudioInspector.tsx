@@ -1,10 +1,10 @@
 import React, { useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import type { EventRecord, PolicyAction, PolicyRecord, PolicyRule, ReviewStatus } from "../types";
 import {
   ACTION_LABELS,
   CATEGORY_META,
-  PLANNED_CATEGORIES,
+  VISIBLE_CATEGORIES,
   formatTimecode,
   humanCategory,
 } from "../utils/format";
@@ -19,6 +19,7 @@ interface StudioInspectorProps {
   onReviewEvent: (ev: EventRecord, status: ReviewStatus) => void;
   onBatchReviewEvents: (ids: string[], status: ReviewStatus) => void;
   onEditEventInterval: (ev: EventRecord, startS: number, endS: number) => void;
+  onClearSelection: () => void;
 }
 
 const VISUAL_QUICK_ACTIONS: PolicyAction[] = ["cover_region", "blur_region", "skip_interval"];
@@ -34,21 +35,12 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
   onReviewEvent,
   onBatchReviewEvents,
   onEditEventInterval,
+  onClearSelection,
 }) => {
   const [showTech, setShowTech] = useState(false);
-  const orderedCategories = [
-    "nudity_explicit",
-    "nudity_partial",
-    "kissing",
-    "intimacy",
-    "profanity",
-    "test_marker",
-  ].filter((c) => policy && policy.rules[c]);
 
+  const orderedCategories = VISIBLE_CATEGORIES.filter((c) => policy && policy.rules[c]);
   const pendingIds = events.filter((e) => e.review_status === "pending").map((e) => e.id);
-  const uncertainIds = events
-    .filter((e) => e.uncertain && e.review_status === "pending")
-    .map((e) => e.id);
 
   return (
     <aside className="inspector">
@@ -66,7 +58,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                 meta?.kind === "dialogue" ? DIALOGUE_QUICK_ACTIONS : VISUAL_QUICK_ACTIONS;
 
               return (
-                <div key={cat} className="rule-row">
+                <div key={cat} className="rule-row" title={meta?.description}>
                   <label className="veil-switch" style={{ color: "var(--text-ivory)" }}>
                     <input
                       type="checkbox"
@@ -75,7 +67,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                         const nextAction: PolicyAction = e.target.checked
                           ? meta?.kind === "dialogue"
                             ? "mute_audio"
-                            : "cover_region"
+                            : "blur_region"
                           : "ignore";
                         onQuickRuleChange(cat, { action: nextAction });
                       }}
@@ -100,42 +92,68 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                 </div>
               );
             })}
-
-            {/* Honestly marked planned categories (no fake controls) */}
-            {PLANNED_CATEGORIES.map((planned) => (
-              <div key={planned.id} className="rule-row" style={{ opacity: 0.48 }}>
-                <span className="muted" title={planned.note}>
-                  {planned.label}
-                </span>
-                <span className="planned-tag" title={planned.note}>
-                  Planned
-                </span>
-              </div>
-            ))}
           </div>
         ) : (
-          <p className="muted">Loading viewing rules…</p>
+          <p className="muted">Loading rules…</p>
         )}
       </section>
 
-      <div className="inspector-divider" />
+      {/* Actionable batch review bar when events await review and none is selected */}
+      {!selectedEvent && pendingIds.length > 0 && (
+        <>
+          <div className="inspector-divider" />
+          <section className="stack" style={{ gap: 10 }}>
+            <h2 className="inspector-heading" style={{ marginBottom: 0 }}>
+              Events to review ({pendingIds.length})
+            </h2>
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                className="btn-lilac"
+                style={{ flex: 1, fontSize: 12 }}
+                onClick={() => onBatchReviewEvents(pendingIds, "confirmed")}
+              >
+                Confirm all
+              </button>
+              <button
+                className="btn-danger"
+                style={{ flex: 1, fontSize: 12 }}
+                onClick={() => onBatchReviewEvents(pendingIds, "rejected")}
+              >
+                Dismiss all
+              </button>
+            </div>
+          </section>
+        </>
+      )}
 
-      {/* Selected event */}
-      <section className="stack" style={{ gap: 12 }}>
-        <h2 className="inspector-heading" style={{ marginBottom: 2 }}>
-          Selected event
-        </h2>
+      {/* Selected event — hidden until an event is actually selected */}
+      {selectedEvent && (
+        <>
+          <div className="inspector-divider" />
+          <section className="stack" style={{ gap: 12 }}>
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <h2 className="inspector-heading" style={{ margin: 0 }}>
+                Selected event
+              </h2>
+              <button
+                className="btn-ghost"
+                style={{ padding: "2px 4px" }}
+                onClick={onClearSelection}
+                title="Close event inspector"
+              >
+                <X size={13} />
+              </button>
+            </div>
 
-        {selectedEvent ? (
-          <div className="stack" style={{ gap: 12 }}>
             <div className="row" style={{ justifyContent: "space-between" }}>
               <span className="row" style={{ gap: 8 }}>
                 <span
                   style={{
-                    width: 11,
-                    height: 11,
+                    width: 10,
+                    height: 10,
                     borderRadius: 3,
-                    background: selectedEvent.uncertain ? "var(--amber)" : "var(--lilac)",
+                    background:
+                      selectedEvent.review_status === "confirmed" ? "var(--lilac)" : "var(--amber)",
                     display: "inline-block",
                   }}
                 />
@@ -150,24 +168,6 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
               {formatTimecode(selectedEvent.start_s, mediaFps)} –{" "}
               {formatTimecode(selectedEvent.end_s, mediaFps)}
             </div>
-
-            {selectedEvent.uncertain && (
-              <div
-                className="row"
-                style={{
-                  gap: 6,
-                  padding: "7px 9px",
-                  borderRadius: 6,
-                  background: "var(--amber-soft)",
-                  border: "1px solid var(--amber-border)",
-                  color: "#e9b574",
-                  fontSize: 11.5,
-                }}
-              >
-                <AlertTriangle size={13} />
-                <span>Uncertain: {selectedEvent.uncertainty_reason}</span>
-              </div>
-            )}
 
             <div className="row" style={{ gap: 8 }}>
               <label className="field-label" style={{ flex: 1 }}>
@@ -209,7 +209,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
             </div>
 
             <div className="row" style={{ justifyContent: "space-between", fontSize: 12 }}>
-              <span className="muted">Review status</span>
+              <span className="muted">Status</span>
               <span className="mono" style={{ textTransform: "capitalize" }}>
                 {selectedEvent.review_status}
               </span>
@@ -254,35 +254,9 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                 <div>Tracked frames: {selectedEvent.tracked_regions.length}</div>
               </div>
             )}
-          </div>
-        ) : (
-          <div className="stack" style={{ gap: 10 }}>
-            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              Select an event on the timeline to inspect its interval, review status, and filter
-              behavior.
-            </p>
-            {pendingIds.length > 0 && (
-              <div className="row" style={{ gap: 6 }}>
-                <button
-                  style={{ flex: 1, fontSize: 11.5 }}
-                  onClick={() => onBatchReviewEvents(pendingIds, "confirmed")}
-                >
-                  Confirm all ({pendingIds.length})
-                </button>
-                {uncertainIds.length > 0 && (
-                  <button
-                    className="btn-danger"
-                    style={{ flex: 1, fontSize: 11.5 }}
-                    onClick={() => onBatchReviewEvents(uncertainIds, "rejected")}
-                  >
-                    Dismiss uncertain ({uncertainIds.length})
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
+          </section>
+        </>
+      )}
     </aside>
   );
 };

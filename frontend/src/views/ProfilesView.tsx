@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Plus, Save } from "lucide-react";
 import type { PolicyAction, PolicyRecord, PolicyRule } from "../types";
-import { ACTION_LABELS, CATEGORY_META, PLANNED_CATEGORIES, humanCategory } from "../utils/format";
+import { ACTION_LABELS, CATEGORY_META, VISIBLE_CATEGORIES, humanCategory } from "../utils/format";
 
 const ALL_ACTIONS: PolicyAction[] = [
   "ignore",
@@ -91,7 +91,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {Object.keys(activePolicy.rules).map((cat) => {
+                {VISIBLE_CATEGORIES.filter((cat) => activePolicy.rules[cat]).map((cat) => {
                   const rule = activePolicy.rules[cat];
                   const meta = CATEGORY_META[cat];
                   return (
@@ -185,19 +185,6 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   );
                 })}
 
-                {PLANNED_CATEGORIES.map((p) => (
-                  <tr key={p.id} style={{ opacity: 0.48 }}>
-                    <td>
-                      <div>{p.label}</div>
-                      <div className="dim" style={{ fontSize: 11.5 }}>
-                        {p.note}
-                      </div>
-                    </td>
-                    <td colSpan={5}>
-                      <span className="planned-tag">Planned — not yet available</span>
-                    </td>
-                  </tr>
-                ))}
               </tbody>
             </table>
           </div>

@@ -10,7 +10,11 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
-import { CinemaViewport } from "./components/CinemaViewport";
+import {
+  CinemaViewport,
+  type SubtitleCue,
+  type UnscannedBehavior,
+} from "./components/CinemaViewport";
 import { MultitrackTimeline } from "./components/MultitrackTimeline";
 import { StudioInspector } from "./components/StudioInspector";
 import { VeilEmblem } from "./components/VeilEmblem";
@@ -58,7 +62,7 @@ export default function App() {
   const [exportResult, setExportResult] = useState<ExportResult | null>(null);
 
   const [analysisSettings, setAnalysisSettings] = useState<AnalysisSettings>({
-    detectorIds: ["nudenet_320n", "subtitle_profanity"],
+    detectorIds: ["nudenet_320n", "clip_context_vitb32", "subtitle_profanity", "whisper_profanity"],
     analysisMode: "thorough",
     sampleFps: 2,
     minConfidence: 0.35,
@@ -70,6 +74,8 @@ export default function App() {
   });
 
   const [currentTimeS, setCurrentTimeS] = useState(0);
+  const [waveformPeaks, setWaveformPeaks] = useState<number[]>([]);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
   const [resumeMap, setResumeMap] = useState<Record<string, number>>(() => {
     try {
       return JSON.parse(localStorage.getItem("veil_resume_map") || "{}");
@@ -77,7 +83,24 @@ export default function App() {
       return {};
     }
   });
-  const [safePreview, setSafePreview] = useState(true);
+  const [unscannedBehavior, setUnscannedBehavior] = useState<UnscannedBehavior>(() => {
+    try {
+      const saved = localStorage.getItem("veil_unscanned_behavior");
+      if (saved === "show" || saved === "blur" || saved === "cover") return saved;
+    } catch {
+      // ignore
+    }
+    return "show";
+  });
+  const handleChangeUnscannedBehavior = (next: UnscannedBehavior) => {
+    setUnscannedBehavior(next);
+    try {
+      localStorage.setItem("veil_unscanned_behavior", next);
+    } catch {
+      // ignore
+    }
+  };
+  const [safePreview, setSafePreview] = useState(false);
   const [openMediaModal, setOpenMediaModal] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [filePathInput, setFilePathInput] = useState("");
@@ -118,16 +141,21 @@ export default function App() {
       setActiveMedia(item);
       setCurrentTimeS(0);
       setSelectedEventId(null);
-      setSafePreview(true);
       setExportResult(null);
-      const [evs, man, cov] = await Promise.all([
+      setWaveformPeaks([]);
+      setSubtitleCues([]);
+      const [evs, man, cov, wf, subs] = await Promise.all([
         api.listEvents(item.id),
         api.getManifest(item.id, policyId),
         api.getCoverage(item.id),
+        api.getWaveform(item.id).catch(() => ({ has_audio: false, peaks: [] })),
+        api.getSubtitles(item.id, policyId).catch(() => ({ has_subtitles: false, cues: [] })),
       ]);
       setEvents(evs);
       setManifest(man);
       setCoverageMap((prev) => ({ ...prev, [item.id]: cov }));
+      setWaveformPeaks(wf.peaks);
+      setSubtitleCues(subs.cues);
     },
     [],
   );
@@ -149,13 +177,20 @@ export default function App() {
         const defPolicyId = p[0]?.id ?? "default";
         setActivePolicyId(defPolicyId);
 
-        // Fetch coverage summaries for library cards
+        // Keep default detector selection aligned with actually available real detectors
+        const availReal = d.detectors
+          .filter((det) => det.status !== "planned" && det.id !== "synthetic_marker")
+          .map((det) => det.id);
+        if (availReal.length > 0) {
+          setAnalysisSettings((prev) => ({ ...prev, detectorIds: availReal }));
+        }
+
+        // Fetch coverage summaries for library cards without auto-loading an unrequested file
         if (m.length > 0) {
           const covPairs = await Promise.all(
             m.map(async (item) => [item.id, await api.getCoverage(item.id)] as const),
           );
           setCoverageMap(Object.fromEntries(covPairs));
-          await loadMediaContext(m[0], defPolicyId);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to reach local Veil backend.");
@@ -165,12 +200,14 @@ export default function App() {
 
   const refreshManifest = useCallback(
     async (mediaId: string, policyId = activePolicyId) => {
-      const [man, cov] = await Promise.all([
+      const [man, cov, subs] = await Promise.all([
         api.getManifest(mediaId, policyId),
         api.getCoverage(mediaId),
+        api.getSubtitles(mediaId, policyId).catch(() => ({ has_subtitles: false, cues: [] })),
       ]);
       setManifest(man);
       setCoverageMap((prev) => ({ ...prev, [mediaId]: cov }));
+      setSubtitleCues(subs.cues);
     },
     [activePolicyId],
   );
@@ -186,7 +223,6 @@ export default function App() {
             ordered[ordered.length - 1];
       if (target) {
         setSelectedEventId(target.id);
-        setSafePreview(true);
         setCurrentTimeS(Number(((target.start_s + target.end_s) / 2).toFixed(3)));
       }
     },
@@ -298,9 +334,13 @@ export default function App() {
 
   const handleQuickRuleChange = async (category: string, patch: Partial<PolicyRule>) => {
     if (!activePolicy) return;
+    const syncedPatch: Partial<PolicyRule> =
+      patch.action !== undefined && patch.uncertain_action === undefined
+        ? { ...patch, uncertain_action: patch.action }
+        : patch;
     const nextRules: Record<string, PolicyRule> = {
       ...activePolicy.rules,
-      [category]: { ...activePolicy.rules[category], ...patch },
+      [category]: { ...activePolicy.rules[category], ...syncedPatch },
     };
     setPolicies((prev) =>
       prev.map((p) => (p.id === activePolicy.id ? { ...p, rules: nextRules } : p)),
@@ -648,6 +688,8 @@ export default function App() {
             policies={policies}
             activePolicyId={activePolicyId}
             safePreview={safePreview}
+            unscannedBehavior={unscannedBehavior}
+            subtitleCues={subtitleCues}
             onSelectPolicy={handleSelectPolicy}
             onToggleSafePreview={setSafePreview}
             onTimeUpdate={handleTimeUpdate}
@@ -669,6 +711,8 @@ export default function App() {
                     manifest={manifest}
                     coverage={activeCoverage}
                     safePreview={safePreview}
+                    unscannedBehavior={unscannedBehavior}
+                    subtitleCues={subtitleCues}
                     onToggleSafePreview={setSafePreview}
                     onTimeUpdate={setCurrentTimeS}
                     onJumpPrevEvent={() => jumpToAdjacentEvent(-1)}
@@ -677,6 +721,8 @@ export default function App() {
                   <MultitrackTimeline
                     durationS={activeMedia.duration_s}
                     currentTimeS={currentTimeS}
+                    hasAudio={activeMedia.has_audio}
+                    waveformPeaks={waveformPeaks}
                     events={events}
                     sceneBoundaries={activeMedia.scene_boundaries}
                     manifest={manifest}
@@ -684,12 +730,10 @@ export default function App() {
                     selectedEventId={selectedEventId}
                     busy={!!busy}
                     onSeek={(t) => {
-                      setSafePreview(true);
                       setCurrentTimeS(t);
                     }}
                     onSelectEvent={(ev) => {
                       setSelectedEventId(ev.id);
-                      setSafePreview(true);
                       setCurrentTimeS(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
                     }}
                     onAnalyze={handleAnalyze}
@@ -723,6 +767,7 @@ export default function App() {
               onReviewEvent={handleReviewEvent}
               onBatchReviewEvents={handleBatchReviewEvents}
               onEditEventInterval={handleEditEventInterval}
+              onClearSelection={() => setSelectedEventId(null)}
             />
           </div>
         )}
@@ -744,6 +789,8 @@ export default function App() {
             detectors={detectors}
             settings={analysisSettings}
             health={health}
+            unscannedBehavior={unscannedBehavior}
+            onChangeUnscannedBehavior={handleChangeUnscannedBehavior}
             onChangeSettings={(patch) =>
               setAnalysisSettings((prev) => ({ ...prev, ...patch }))
             }

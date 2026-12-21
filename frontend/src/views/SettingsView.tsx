@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
+import type { UnscannedBehavior } from "../components/CinemaViewport";
 import type { AnalysisMode, DetectorInfo, SystemDiagnostics } from "../types";
 import { formatBytes } from "../utils/format";
 
@@ -39,6 +40,8 @@ interface SettingsViewProps {
   detectors: DetectorInfo[];
   settings: AnalysisSettings;
   health: { version: string; local_only: boolean } | null;
+  unscannedBehavior: UnscannedBehavior;
+  onChangeUnscannedBehavior: (next: UnscannedBehavior) => void;
   onChangeSettings: (patch: Partial<AnalysisSettings>) => void;
 }
 
@@ -46,6 +49,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   detectors,
   settings,
   health,
+  unscannedBehavior,
+  onChangeUnscannedBehavior,
   onChangeSettings,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -118,13 +123,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Unscanned footage behavior */}
+        <section className="surface-block stack" style={{ gap: 10 }}>
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div>
+              <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
+                Unscanned Footage Behavior
+              </h2>
+              <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+                Controls how clips appear before analysis completes. After scanning, only flagged intervals are filtered.
+              </p>
+            </div>
+            <div className="segmented" role="group" aria-label="Unscanned footage behavior">
+              {(
+                [
+                  { id: "show", label: "Show Original" },
+                  { id: "blur", label: "Blur" },
+                  { id: "cover", label: "Cover" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  className={unscannedBehavior === opt.id ? "active" : ""}
+                  onClick={() => onChangeUnscannedBehavior(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
         {/* Detectors */}
         <section className="surface-block stack" style={{ gap: 12 }}>
           <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
             Detection Adapters
           </h2>
 
-          {detectors.map((det) => {
+          {detectors.filter((d) => d.id !== "synthetic_marker" && d.status !== "planned").map((det) => {
             const isPlanned = det.status === "planned";
             const checked = settings.detectorIds.includes(det.id);
             const open = expandedId === det.id;

@@ -29,7 +29,7 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
     "nudity_explicit": PolicyRule(
         category="nudity_explicit",
         action=PolicyAction.BLUR_REGION,
-        uncertain_action=PolicyAction.MANUAL_REVIEW,
+        uncertain_action=PolicyAction.BLUR_REGION,
         min_confidence=0.35,
         padding_s=0.25,
         region_margin_pct=0.15,
@@ -49,8 +49,8 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
     "kissing": PolicyRule(
         category="kissing",
         action=PolicyAction.SKIP_INTERVAL,
-        uncertain_action=PolicyAction.MANUAL_REVIEW,
-        min_confidence=0.45,
+        uncertain_action=PolicyAction.BLUR_REGION,
+        min_confidence=0.36,
         padding_s=0.2,
     ),
     "intimacy": PolicyRule(
@@ -71,7 +71,7 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
     "profanity": PolicyRule(
         category="profanity",
         action=PolicyAction.MUTE_AUDIO,
-        uncertain_action=PolicyAction.MANUAL_REVIEW,
+        uncertain_action=PolicyAction.MUTE_AUDIO,
         min_confidence=0.5,
         padding_s=0.05,
         replacement_text="[REDACTED]",

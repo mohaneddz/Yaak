@@ -112,6 +112,93 @@ select {
   padding: 6px 10px;
   color: var(--text-ivory);
   outline: none;
+  font-family: inherit;
+  font-size: 12.5px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  cursor: pointer;
+  background-color: var(--bg-ink);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239b92ab' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px;
+}
+
+select:hover {
+  border-color: var(--border-strong);
+  background-color: var(--bg-elevated);
+}
+
+select option {
+  background: #14101c;
+  color: var(--text-ivory);
+}
+
+/* Custom dark-ink scrollbars across the entire app and timeline */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2d243b #0b0810;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #0b0810;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #2d243b;
+  border-radius: 999px;
+  border: 1px solid #0b0810;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #4a3b63;
+}
+
+*::-webkit-scrollbar-corner {
+  background: #0b0810;
+}
+
+.subtitle-cue-overlay {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  bottom: 18px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.subtitle-cue-pill {
+  background: rgba(10, 8, 14, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-ivory);
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: center;
+  max-width: 82%;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.subtitle-cue-pill.redacted {
+  border-color: var(--lilac-border);
+  color: var(--lilac);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
 }
 
 input[type="text"]:focus,

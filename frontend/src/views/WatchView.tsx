@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { api } from "../api";
-import { CinemaViewport } from "../components/CinemaViewport";
+import { CinemaViewport, type SubtitleCue, type UnscannedBehavior } from "../components/CinemaViewport";
 import type { CoverageReport, EditManifest, EventRecord, MediaItem, PolicyRecord } from "../types";
 
 interface WatchViewProps {
@@ -13,6 +13,8 @@ interface WatchViewProps {
   policies: PolicyRecord[];
   activePolicyId: string;
   safePreview: boolean;
+  unscannedBehavior: UnscannedBehavior;
+  subtitleCues: SubtitleCue[];
   onSelectPolicy: (policyId: string) => void;
   onToggleSafePreview: (next: boolean) => void;
   onTimeUpdate: (t: number) => void;
@@ -30,6 +32,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
   policies,
   activePolicyId,
   safePreview,
+  unscannedBehavior,
+  subtitleCues,
   onSelectPolicy,
   onToggleSafePreview,
   onTimeUpdate,
@@ -196,7 +200,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
             manifest={manifest}
             coverage={coverage}
             safePreview={safePreview}
-            enforceSafeUnanalyzed={true}
+            unscannedBehavior={unscannedBehavior}
+            subtitleCues={subtitleCues}
             strictStreamUrl={strictStreamUrl}
             onToggleSafePreview={onToggleSafePreview}
             onTimeUpdate={onTimeUpdate}

@@ -153,6 +153,13 @@ export const api = {
     }),
   getManifest: (mediaId: string, policyId = "default") =>
     apiFetch<EditManifest>(`/api/media/${mediaId}/manifest?policy_id=${encodeURIComponent(policyId)}`),
+  getWaveform: (mediaId: string, bins = 180) =>
+    apiFetch<{ has_audio: boolean; peaks: number[] }>(`/api/media/${mediaId}/waveform?bins=${bins}`),
+  getSubtitles: (mediaId: string, policyId = "default") =>
+    apiFetch<{
+      has_subtitles: boolean;
+      cues: Array<{ start_s: number; end_s: number; text: string; redacted: boolean }>;
+    }>(`/api/media/${mediaId}/subtitles?policy_id=${encodeURIComponent(policyId)}`),
   exportMedia: (mediaId: string, policyId = "default", jobId?: string) =>
     apiFetch<ExportResult>(`/api/media/${mediaId}/export`, {
       method: "POST",

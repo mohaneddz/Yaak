@@ -14,6 +14,15 @@ import { api } from "../api";
 import type { CoverageReport, EditManifest, EventRecord, MediaItem } from "../types";
 import { formatTimecode } from "../utils/format";
 
+export type UnscannedBehavior = "show" | "blur" | "cover";
+
+export interface SubtitleCue {
+  start_s: number;
+  end_s: number;
+  text: string;
+  redacted: boolean;
+}
+
 interface CinemaViewportProps {
   media: MediaItem;
   currentTimeS: number;
@@ -21,8 +30,8 @@ interface CinemaViewportProps {
   manifest: EditManifest | null;
   coverage: CoverageReport | null;
   safePreview: boolean;
-  /** When true (Watch mode), unanalyzed intervals are strictly concealed so unverified frames never show. */
-  enforceSafeUnanalyzed?: boolean;
+  unscannedBehavior?: UnscannedBehavior;
+  subtitleCues?: SubtitleCue[];
   /** When provided, plays a pre-rendered, cached filtered MP4 (Strict Viewing Mode) where leaks are impossible. */
   strictStreamUrl?: string | null;
   onToggleSafePreview: (next: boolean) => void;
@@ -31,6 +40,8 @@ interface CinemaViewportProps {
   onJumpNextEvent: () => void;
 }
 
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
 export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   media,
   currentTimeS,
@@ -38,7 +49,8 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   manifest,
   coverage,
   safePreview,
-  enforceSafeUnanalyzed = false,
+  unscannedBehavior = "show",
+  subtitleCues = [],
   strictStreamUrl = null,
   onToggleSafePreview,
   onTimeUpdate,
@@ -47,9 +59,14 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const bleepCtxRef = useRef<AudioContext | null>(null);
+  const bleepOscRef = useRef<OscillatorNode | null>(null);
+  const bleepGainRef = useRef<GainNode | null>(null);
+
   const [playing, setPlaying] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [muted, setMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [streamOffsetS, setStreamOffsetS] = useState(0);
   const [audioStream, setAudioStream] = useState(0);
   // Zero-leak curtain during seek, load, or MKV transcode buffer transitions
@@ -57,13 +74,20 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   const isStrictMode = Boolean(strictStreamUrl);
 
-  // Reset stream offset & track when active media changes
+  // Reset stream offset & track when active media changes (never resets safePreview)
   useEffect(() => {
     setStreamOffsetS(0);
     setAudioStream(0);
     setPlaying(false);
     setIsTransitioning(false);
   }, [media.id]);
+
+  // Apply playbackRate without resetting safePreview or seeking
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, media.id]);
 
   // Brief zero-leak guard whenever the active policy/manifest changes in live overlay mode
   const manifestSig = manifest
@@ -72,7 +96,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   useEffect(() => {
     if (isStrictMode || !manifestSig) return;
     setIsTransitioning(true);
-    const id = window.setTimeout(() => setIsTransitioning(false), 60);
+    const id = window.setTimeout(() => setIsTransitioning(false), 50);
     return () => window.clearTimeout(id);
   }, [manifestSig, isStrictMode]);
 
@@ -81,7 +105,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     if (isStrictMode) return;
     const onFsChange = () => {
       setIsTransitioning(true);
-      window.setTimeout(() => setIsTransitioning(false), 80);
+      window.setTimeout(() => setIsTransitioning(false), 70);
     };
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
@@ -117,7 +141,69 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     manifest?.skip_intervals.find((sk) => currentTimeS >= sk.start_s && currentTimeS < sk.end_s - 0.03) ??
     null;
 
-  // Apply live audio muting during audio_ops, skip intervals, transitions, or concealed unanalyzed intervals
+  const activeAudioOp =
+    manifest?.audio_ops.find((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s) ??
+    null;
+
+  const isBleepingNow =
+    !isStrictMode && playing && !muted && activeAudioOp?.action === "bleep_audio";
+
+  // Live Web Audio 1 kHz bleep oscillator during bleep_audio intervals
+  useEffect(() => {
+    if (isBleepingNow) {
+      try {
+        if (!bleepCtxRef.current) {
+          bleepCtxRef.current = new AudioContext();
+        }
+        const ctx = bleepCtxRef.current;
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+        if (!bleepOscRef.current) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.value = 1000;
+          gain.gain.value = Math.max(0.05, volume * 0.16);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          bleepOscRef.current = osc;
+          bleepGainRef.current = gain;
+        } else if (bleepGainRef.current) {
+          bleepGainRef.current.gain.value = Math.max(0.05, volume * 0.16);
+        }
+      } catch {
+        // ignore autoplay audio restrictions
+      }
+    } else if (bleepOscRef.current) {
+      try {
+        bleepOscRef.current.stop();
+        bleepOscRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      bleepOscRef.current = null;
+      bleepGainRef.current = null;
+    }
+  }, [isBleepingNow, volume]);
+
+  useEffect(() => {
+    return () => {
+      if (bleepOscRef.current) {
+        try {
+          bleepOscRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (bleepCtxRef.current) {
+        bleepCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, []);
+
+  // Apply live audio muting during audio_ops, skip intervals, transitions, or covered unscanned intervals
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
@@ -126,15 +212,13 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       el.muted = muted;
       return;
     }
-    const inAudioOp =
-      manifest?.audio_ops.some((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s) ??
-      false;
-    const muteForSafety = isTransitioning || activeSkip !== null || (enforceSafeUnanalyzed && inUnanalyzed);
+    const muteForSafety =
+      isTransitioning || activeSkip !== null || (unscannedBehavior === "cover" && inUnanalyzed);
     el.volume = volume;
-    el.muted = muted || inAudioOp || muteForSafety;
-  }, [volume, muted, currentTimeS, manifest, isTransitioning, activeSkip, enforceSafeUnanalyzed, inUnanalyzed, isStrictMode]);
+    el.muted = muted || activeAudioOp !== null || muteForSafety;
+  }, [volume, muted, activeAudioOp, isTransitioning, activeSkip, unscannedBehavior, inUnanalyzed, isStrictMode]);
 
-  // High-frequency (~60 Hz) rAF sync while playing so visual masks, audio mutes, and skips
+  // High-frequency (~60 Hz) rAF sync while playing so visual masks, audio mutes/bleeps, and skips
   // engage within 1 frame (~16 ms) rather than waiting on HTML5's ~250 ms onTimeUpdate tick.
   useEffect(() => {
     if (!playing || isStrictMode) return;
@@ -161,7 +245,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [playing, media.browser_compatible, media.duration_s, streamOffsetS, manifest, onTimeUpdate]);
+  }, [playing, media.browser_compatible, media.duration_s, streamOffsetS, manifest, onTimeUpdate, isStrictMode]);
 
   const handleVideoTimeUpdate = () => {
     const el = videoRef.current;
@@ -212,9 +296,10 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
   const fullFrameBlackout = !isStrictMode && activeVisualOps.some((op) => op.action === "cover_frame");
   const fullFrameBlur = !isStrictMode && activeVisualOps.some((op) => op.action === "obscure_frame");
-  const concealUnanalyzedNow = !isStrictMode && enforceSafeUnanalyzed && inUnanalyzed;
+  const unscannedBlur = !isStrictMode && inUnanalyzed && unscannedBehavior === "blur";
+  const unscannedCover = !isStrictMode && inUnanalyzed && unscannedBehavior === "cover";
   const opaqueCurtainActive =
-    !isStrictMode && (isTransitioning || fullFrameBlackout || activeSkip !== null || concealUnanalyzedNow);
+    !isStrictMode && (isTransitioning || fullFrameBlackout || activeSkip !== null || unscannedCover);
 
   const activeOverlayBoxes = activeVisualOps
     .filter((op) => op.action === "blur_region" || op.action === "cover_region")
@@ -245,11 +330,15 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       };
     });
 
+  const activeSubCue = subtitleCues.find(
+    (c) => currentTimeS >= c.start_s && currentTimeS <= c.end_s,
+  );
+
   return (
     <div className="viewport-stage">
       <div
         ref={frameRef}
-        className={`cinema-frame ${safePreview || fullFrameBlur ? "safe-blurred" : ""}`}
+        className={`cinema-frame ${safePreview || fullFrameBlur || unscannedBlur ? "safe-blurred" : ""}`}
       >
         <video
           ref={videoRef}
@@ -272,7 +361,10 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           onWaiting={() => {
             if (!isStrictMode) setIsTransitioning(true);
           }}
-          onCanPlay={() => setIsTransitioning(false)}
+          onCanPlay={() => {
+            setIsTransitioning(false);
+            if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+          }}
           onSeeked={() => setIsTransitioning(false)}
           onTimeUpdate={handleVideoTimeUpdate}
           onPlay={() => setPlaying(true)}
@@ -296,13 +388,13 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 fontSize: 12.5,
               }}
             >
-              {concealUnanalyzedNow
-                ? "Unscanned interval concealed — run analysis in Studio first"
+              {unscannedCover
+                ? "Unscanned interval covered (change in Settings)"
                 : activeSkip
                   ? "Skipping filtered interval…"
                   : isTransitioning
-                    ? "Seeking filtered stream…"
-                    : "Filtered frame concealed"}
+                    ? "Seeking…"
+                    : "Filtered frame covered"}
             </div>
           )}
           {!isStrictMode &&
@@ -321,26 +413,39 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             ))}
         </div>
 
-        <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8 }}>
-          {isStrictMode && (
-            <div className="viewport-pill" style={{ borderColor: "rgba(111, 190, 145, 0.45)", color: "var(--sage)" }}>
-              <Shield size={12} />
-              <span>Strict pre-rendered stream</span>
+        {/* Live Subtitle & Redaction overlay */}
+        {activeSubCue && !opaqueCurtainActive && (
+          <div className="subtitle-cue-overlay">
+            <div className={`subtitle-cue-pill ${activeSubCue.redacted ? "redacted" : ""}`}>
+              {activeSubCue.text}
             </div>
-          )}
-          {safePreview && (
-            <div className="viewport-pill">
-              <Shield size={12} color="#b99ee2" />
-              <span>Safe preview</span>
-            </div>
-          )}
-          {inUnanalyzed && (
-            <div className="viewport-pill amber">
-              <AlertTriangle size={12} />
-              <span>Unscanned — not verified</span>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
+
+        {/* Concise status badges only when relevant (no redundant Safe Preview pill) */}
+        {(isStrictMode || inUnanalyzed) && (
+          <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8 }}>
+            {isStrictMode && (
+              <div
+                className="viewport-pill"
+                style={{ borderColor: "rgba(111, 190, 145, 0.45)", color: "var(--sage)" }}
+                title="Masks, audio edits, and skips are baked into this cached stream"
+              >
+                <Shield size={12} />
+                <span>Strict stream</span>
+              </div>
+            )}
+            {inUnanalyzed && (
+              <div
+                className="viewport-pill amber"
+                title="This interval has not been analyzed yet. Click Analyze Clip to scan."
+              >
+                <AlertTriangle size={12} />
+                <span>Unscanned</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Minimal transport bar */}
@@ -376,6 +481,20 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             aria-label="Volume"
           />
 
+          <select
+            value={playbackRate}
+            onChange={(e) => setPlaybackRate(parseFloat(e.target.value) || 1)}
+            aria-label="Playback speed"
+            title="Playback speed"
+            style={{ padding: "3px 24px 3px 8px", fontSize: 11.5, marginLeft: 4 }}
+          >
+            {PLAYBACK_RATES.map((r) => (
+              <option key={r} value={r}>
+                {r}×
+              </option>
+            ))}
+          </select>
+
           {!media.browser_compatible && media.audio_stream_count > 1 && (
             <select
               value={audioStream}
@@ -385,7 +504,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 setAudioStream(parseInt(e.target.value, 10) || 0);
               }}
               aria-label="Audio track"
-              style={{ padding: "2px 6px", fontSize: 11.5, marginLeft: 4 }}
+              style={{ padding: "3px 24px 3px 8px", fontSize: 11.5, marginLeft: 4 }}
             >
               {Array.from({ length: media.audio_stream_count }, (_, idx) => (
                 <option key={idx} value={idx}>
@@ -402,7 +521,10 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         </div>
 
         <div className="transport-group" style={{ gap: 12 }}>
-          <label className="veil-switch" title="Keep sensitive frames blurred by default (S)">
+          <label
+            className="veil-switch"
+            title="Blur the entire viewport manually while reviewing (S). Retains your choice until toggled."
+          >
             <input
               type="checkbox"
               checked={safePreview}

@@ -695,6 +695,105 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         )
         return database.save_policy(policy)
 
+    waveform_cache: dict[tuple[str, int], dict] = {}
+
+    @app.get("/api/media/{media_id}/waveform")
+    def get_media_waveform(
+        media_id: str,
+        bins: int = Query(default=180, ge=32, le=600),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        if not item.has_audio:
+            return {"has_audio": False, "peaks": []}
+
+        cache_key = (item.id, bins)
+        if cache_key in waveform_cache:
+            return waveform_cache[cache_key]
+
+        import numpy as np
+
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                item.file_path,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "2000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        raw = proc.stdout
+        if not raw or len(raw) < 4:
+            res = {"has_audio": False, "peaks": []}
+            waveform_cache[cache_key] = res
+            return res
+
+        samples = np.frombuffer(raw[: len(raw) - (len(raw) % 2)], dtype=np.int16).astype(np.float32)
+        if samples.size == 0:
+            res = {"has_audio": False, "peaks": []}
+            waveform_cache[cache_key] = res
+            return res
+
+        chunks = np.array_split(np.abs(samples), bins)
+        raw_peaks = np.array([float(c.max()) if c.size else 0.0 for c in chunks], dtype=np.float32)
+        max_val = float(raw_peaks.max())
+        norm = (raw_peaks / max_val) if max_val > 1e-6 else raw_peaks
+        peaks = [round(float(v), 3) for v in norm]
+        res = {"has_audio": True, "peaks": peaks}
+        waveform_cache[cache_key] = res
+        return res
+
+    @app.get("/api/media/{media_id}/subtitles")
+    def get_media_subtitles(
+        media_id: str,
+        policy_id: str = Query(default="default"),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        if not item.subtitle_path or not Path(item.subtitle_path).exists():
+            return {"has_subtitles": False, "cues": []}
+
+        import pysubs2
+
+        policy = database.get_policy(policy_id)
+        events = database.list_events(media_id)
+        runs = database.list_runs_for_media(media_id)
+        manifest = compile_edit_manifest(item, events, policy, runs=runs) if policy else None
+        sub_ops = manifest.subtitle_ops if manifest else []
+
+        subs = pysubs2.load(item.subtitle_path)
+        cues = []
+        for line in subs:
+            start_s = round(line.start / 1000.0, 3)
+            end_s = round(line.end / 1000.0, 3)
+            text = line.plaintext.strip()
+            if not text:
+                continue
+            redacted = False
+            for op in sub_ops:
+                if start_s <= op.end_s and end_s >= op.start_s:
+                    text = op.replacement_text
+                    redacted = True
+                    break
+            cues.append({"start_s": start_s, "end_s": end_s, "text": text, "redacted": redacted})
+        return {"has_subtitles": True, "cues": cues}
+
     @app.get("/api/media/{media_id}/manifest", response_model=EditManifest)
     def get_manifest(
         media_id: str,

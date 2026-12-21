@@ -58,18 +58,20 @@ export const CATEGORY_META: Record<
   profanity: {
     label: "Profanity",
     kind: "dialogue",
-    description: "English, French & Arabic profanity in subtitles or Faster-Whisper ASR.",
-  },
-  test_marker: {
-    label: "Verification Marker",
-    kind: "visual",
-    description: "Lawful synthetic magenta marker for pipeline verification.",
+    description: "English, French & Arabic profanity in subtitles or Faster-Whisper speech recognition.",
   },
 };
 
-export const PLANNED_CATEGORIES: Array<{ id: string; label: string; note: string }> = [
-  { id: "violence", label: "Violence", note: "Feasibility evaluated; not enabled until dedicated validated detector is reliable" },
+export const VISIBLE_CATEGORIES: string[] = [
+  "nudity_explicit",
+  "nudity_partial",
+  "kissing",
+  "intimacy",
+  "revealing_clothing",
+  "profanity",
 ];
+
+export const PLANNED_CATEGORIES: Array<{ id: string; label: string; note: string }> = [];
 
 export const ACTION_LABELS: Record<PolicyAction, string> = {
   ignore: "Allow",
