@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import uuid
 from veil.detectors.base import RawFrameDetection
-from veil.models import EventRecord, ReviewStatus, TrackedBox
+from veil.models import EventRecord, ReviewStatus
 from veil.processing.tracker import (
-    build_iou_tracks,
-    expand_tracked_box,
-    interpolate_tracked_boxes,
+    build_bytetrack_kalman_tracks,
+    smooth_and_interpolate_track,
 )
 
 
@@ -20,33 +19,37 @@ def merge_visual_detections(
     frame_height: int,
     sample_fps: float = 2.0,
     min_confidence: float = 0.35,
-    max_gap_s: float = 1.0,
+    max_gap_s: float = 1.2,
     pad_s: float = 0.25,
-    min_duration_s: float = 0.25,
+    min_duration_s: float = 0.0,
     region_margin_pct: float = 0.12,
     region_margin_px: int = 8,
     scene_boundaries: list[float] | None = None,
-    interpolate_step_s: float = 0.05,
+    interpolate_step_s: float = 0.04,
 ) -> list[EventRecord]:
     """
-    Convert raw frame-level detections into merged temporal EventRecords with
-    tracked & linearly interpolated bounding boxes, safety margins, file-boundary
-    clamping, scene-boundary respect, and explicit uncertainty flags.
+    Convert raw frame-level detections into persistent spatiotemporal EventRecords using
+    ByteTrack two-stage association + 8-state Kalman filter + offline bidirectional RTS smoothing.
+
+    - Never silently discards short genuine detections (min_duration_s defaults to 0.0;
+      short flashes are padded conservatively by half a sample period).
+    - Recovers low-confidence detections (0.14..min_confidence) on established tracks
+      to eliminate flickering and mid-scene disappearances.
+    - Applies motion-aware mask expansion and shot-boundary-aware track termination.
     """
     if not detections:
         return []
 
     sample_period_s = 1.0 / max(0.1, sample_fps)
-    # Ensure padding is at least half a sample period so missed frames between
-    # sampled timestamps are conservatively covered, and ensure max_gap_s is at
-    # least 1.5x the sample period so consecutive sampled frames never fragment.
     effective_pad_s = max(pad_s, sample_period_s * 0.5)
-    effective_max_gap_s = max(max_gap_s, sample_period_s * 1.5)
+    effective_max_gap_s = max(max_gap_s, sample_period_s * 2.0)
 
     boundaries = sorted(scene_boundaries or [])
-    tracks = build_iou_tracks(
+    tracks = build_bytetrack_kalman_tracks(
         detections=detections,
         max_gap_s=effective_max_gap_s,
+        high_conf_threshold=min_confidence,
+        low_conf_threshold=max(0.12, min_confidence * 0.4),
         scene_boundaries=boundaries,
     )
 
@@ -57,55 +60,39 @@ def merge_visual_detections(
         raw_end = ts_list[-1]
 
         padded_start = max(0.0, raw_start - effective_pad_s)
-        padded_end = min(duration_s, max(raw_end + effective_pad_s, raw_start + min_duration_s))
+        padded_end = min(duration_s, max(raw_end + effective_pad_s, raw_start + max(min_duration_s, sample_period_s)))
 
-        # File-boundary clamping: avoid 1-frame leaks at start/end of clip
+        # File-boundary clamping: prevent 1-frame edge leaks at start/end of clip
         if raw_start <= sample_period_s + effective_pad_s:
             padded_start = 0.0
         if (duration_s - raw_end) <= sample_period_s + effective_pad_s:
             padded_end = duration_s
 
+        # Strict shot-boundary termination so masks never bleed across camera cuts
         if boundaries:
-            prev_cuts = [b for b in boundaries if b <= raw_start]
-            next_cuts = [b for b in boundaries if b >= raw_end]
+            prev_cuts = [b for b in boundaries if b <= raw_start + 1e-4]
+            next_cuts = [b for b in boundaries if b >= raw_end - 1e-4]
             if prev_cuts:
                 padded_start = max(padded_start, prev_cuts[-1])
             if next_cuts:
                 padded_end = min(padded_end, next_cuts[0])
 
         if padded_end <= padded_start:
-            padded_end = min(duration_s, padded_start + min_duration_s)
+            padded_end = min(duration_s, padded_start + max(0.04, sample_period_s))
 
-        key_boxes = [
-            expand_tracked_box(
-                TrackedBox(
-                    timestamp_s=round(d.timestamp_s, 3),
-                    x=d.box[0],
-                    y=d.box[1],
-                    w=d.box[2],
-                    h=d.box[3],
-                    confidence=d.confidence,
-                    interpolated=False,
-                ),
-                margin_pct=region_margin_pct,
-                margin_px=region_margin_px,
-                frame_width=frame_width,
-                frame_height=frame_height,
-            )
-            for d in track.detections
-            if d.box is not None
-        ]
-
-        interpolated = interpolate_tracked_boxes(
-            key_boxes,
+        interpolated = smooth_and_interpolate_track(
+            track=track,
             step_s=interpolate_step_s,
+            margin_pct=region_margin_pct,
+            margin_px=region_margin_px,
             frame_width=frame_width,
             frame_height=frame_height,
             pad_start_s=padded_start,
             pad_end_s=padded_end,
         )
 
-        # Diagnostics: tracking jitter & internal occlusion gaps
+        # Diagnostics: tracking smoothness, velocity jitter & occlusion gaps
+        key_boxes = [b for b in interpolated if not b.interpolated]
         jitter_px = 0.0
         max_internal_gap_s = 0.0
         if len(key_boxes) >= 2:
@@ -123,6 +110,10 @@ def merge_visual_detections(
         max_conf = max(d.confidence for d in track.detections)
         mean_conf = sum(d.confidence for d in track.detections) / len(track.detections)
 
+        # Tracking confidence score in [0, 1] combining detection strength & continuity
+        continuity = 1.0 if max_internal_gap_s <= sample_period_s * 1.5 else max(0.4, 1.0 - (max_internal_gap_s / max(1.0, effective_max_gap_s)) * 0.5)
+        tracking_conf = round(min(1.0, mean_conf * 0.7 + continuity * 0.3), 4)
+
         uncertainty_reasons: list[str] = []
         if max_conf < min_confidence:
             uncertainty_reasons.append(f"low_confidence({max_conf:.2f}<{min_confidence:.2f})")
@@ -130,7 +121,7 @@ def merge_visual_detections(
             uncertainty_reasons.append("single_frame_detection")
         if max_internal_gap_s > sample_period_s * 1.75:
             uncertainty_reasons.append(f"occlusion_gap({max_internal_gap_s:.2f}s)")
-        if jitter_px > max(frame_width, frame_height) * 0.22:
+        if jitter_px > max(frame_width, frame_height) * 0.25:
             uncertainty_reasons.append(f"rapid_motion({jitter_px:.0f}px/step)")
 
         is_uncertain = len(uncertainty_reasons) > 0
@@ -151,6 +142,10 @@ def merge_visual_detections(
                 uncertain=is_uncertain,
                 uncertainty_reason="; ".join(uncertainty_reasons) if uncertainty_reasons else None,
                 metadata={
+                    "track_id": track.track_id,
+                    "person_id": track.person_id,
+                    "tracking_confidence": tracking_conf,
+                    "low_conf_recovered": track.low_conf_recovered_count,
                     "raw_labels": raw_labels,
                     "keyframe_count": len(key_boxes),
                     "interpolated_box_count": len(interpolated),
