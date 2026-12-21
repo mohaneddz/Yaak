@@ -100,6 +100,21 @@ export const api = {
   },
   listDetectors: () => apiFetch<{ detectors: DetectorInfo[] }>("/api/detectors"),
   listMedia: () => apiFetch<MediaItem[]>("/api/media"),
+  deleteMedia: (mediaId: string) =>
+    apiFetch<{ deleted: boolean; media_id: string }>(`/api/media/${mediaId}`, { method: "DELETE" }),
+  batchDeleteMedia: (mediaIds: string[]) =>
+    apiFetch<{ deleted_count: number }>("/api/media/batch-delete", {
+      method: "POST",
+      body: JSON.stringify({ media_ids: mediaIds }),
+    }),
+  clearAllMedia: () =>
+    apiFetch<{ deleted_count: number }>("/api/media/clear-all", { method: "POST" }),
+  pruneMissingMedia: () =>
+    apiFetch<{ deleted_count: number; pruned_ids: string[] }>("/api/media/prune-missing", {
+      method: "POST",
+    }),
+  deleteEvent: (eventId: string) =>
+    apiFetch<{ deleted: boolean; event_id: string }>(`/api/events/${eventId}`, { method: "DELETE" }),
   ingestMedia: (file_path: string, subtitle_path?: string) =>
     apiFetch<MediaItem>("/api/media/ingest", {
       method: "POST",

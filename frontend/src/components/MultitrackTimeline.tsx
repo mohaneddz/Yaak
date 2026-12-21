@@ -1,7 +1,23 @@
-import React, { useMemo, useState } from "react";
-import { EyeOff, Film, Layers, MessageSquare, Sparkles } from "lucide-react";
-import type { CoverageReport, EditManifest, EventRecord } from "../types";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  Eye,
+  EyeOff,
+  Film,
+  Layers,
+  MessageSquare,
+  SkipForward,
+  Sparkles,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import type { CoverageReport, EditManifest, EventRecord, ReviewStatus } from "../types";
 import { formatShortTime, humanCategory } from "../utils/format";
+
+const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8, 12];
 
 interface MultitrackTimelineProps {
   durationS: number;
@@ -16,6 +32,8 @@ interface MultitrackTimelineProps {
   busy: boolean;
   onSeek: (t: number) => void;
   onSelectEvent: (ev: EventRecord) => void;
+  onReviewEvent: (ev: EventRecord, status: ReviewStatus) => void;
+  onDeleteEvent: (ev: EventRecord) => void;
   onAnalyze: () => void;
 }
 
@@ -32,11 +50,37 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
   busy,
   onSeek,
   onSelectEvent,
+  onReviewEvent,
+  onDeleteEvent,
   onAnalyze,
 }) => {
   const safeDur = Math.max(0.1, durationS);
-  const [zoom, setZoom] = useState<1 | 2 | 4>(1);
+  const [zoomIdx, setZoomIdx] = useState(0);
   const [eventFilter, setEventFilter] = useState<"all" | "review">("all");
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; ev: EventRecord } | null>(null);
+
+  const zoom = ZOOM_LEVELS[zoomIdx] ?? 1;
+
+  // Numpad + / - / 0 zoom shortcuts for timeline (Shift+Numpad reserved for playback speed)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.shiftKey) return;
+      if (e.code === "NumpadAdd" || (e.ctrlKey && e.key === "=")) {
+        e.preventDefault();
+        setZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
+      } else if (e.code === "NumpadSubtract" || (e.ctrlKey && e.key === "-")) {
+        e.preventDefault();
+        setZoomIdx((i) => Math.max(0, i - 1));
+      } else if (e.code === "Numpad0") {
+        e.preventDefault();
+        setZoomIdx(0);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const toReviewEvents = useMemo(
     () => events.filter((e) => e.review_status === "pending"),
@@ -49,15 +93,14 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
   );
 
   const visualEvents = useMemo(
-    () => filteredEvents.filter((e) => e.category !== "profanity"),
+    () => filteredEvents.filter((e) => e.category !== "profanity" && e.category !== "inappropriate_audio"),
     [filteredEvents],
   );
   const dialogueEvents = useMemo(
-    () => filteredEvents.filter((e) => e.category === "profanity"),
+    () => filteredEvents.filter((e) => e.category === "profanity" || e.category === "inappropriate_audio"),
     [filteredEvents],
   );
 
-  // Only genuine scene cuts or skip intervals — never a fake full-length placeholder bar
   const skipIntervals = manifest?.skip_intervals ?? [];
   const realSceneCuts = useMemo(
     () => sceneBoundaries.filter((b) => b > 0.1 && b < safeDur - 0.1),
@@ -67,9 +110,9 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
   const showDialogueTrack = hasAudio || dialogueEvents.length > 0;
 
   const ticks = useMemo(() => {
-    const count = 6;
+    const count = Math.min(24, Math.max(6, Math.round(6 * zoom)));
     return Array.from({ length: count + 1 }, (_, i) => (safeDur * i) / count);
-  }, [safeDur]);
+  }, [safeDur, zoom]);
 
   const handleTrackSeek = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -89,10 +132,57 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
     coverage?.coverage_summary ??
     "Not yet analyzed. Sampled frame analysis detects configured categories but does not guarantee zero missed events.";
 
+  const buildEventContextItems = (ev: EventRecord): ContextMenuItem[] => [
+    {
+      id: "inspect",
+      label: "Inspect in Event Review",
+      icon: <Eye size={13} />,
+      onSelect: () => onSelectEvent(ev),
+    },
+    {
+      id: "jump-start",
+      label: `Jump to Start (${formatShortTime(ev.start_s)})`,
+      icon: <SkipForward size={13} />,
+      onSelect: () => onSeek(ev.start_s),
+    },
+    {
+      id: "confirm",
+      label: "Confirm Event",
+      icon: <Check size={13} />,
+      dividerBefore: true,
+      disabled: ev.review_status === "confirmed",
+      onSelect: () => onReviewEvent(ev, "confirmed"),
+    },
+    {
+      id: "dismiss",
+      label: "Dismiss Event",
+      icon: <X size={13} />,
+      disabled: ev.review_status === "rejected",
+      onSelect: () => onReviewEvent(ev, "rejected"),
+    },
+    {
+      id: "delete",
+      label: "Delete Event",
+      icon: <Trash2 size={13} />,
+      danger: true,
+      dividerBefore: true,
+      onSelect: () => onDeleteEvent(ev),
+    },
+  ];
+
   return (
-    <div className="timeline-dock">
+    <div
+      className="timeline-dock"
+      onWheel={(e) => {
+        if (e.ctrlKey) {
+          e.preventDefault();
+          if (e.deltaY < 0) setZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1));
+          else setZoomIdx((i) => Math.max(0, i - 1));
+        }
+      }}
+    >
       <div className="timeline-toolbar">
-        <div className="row" style={{ gap: 14 }}>
+        <div className="row" style={{ gap: 12 }}>
           <button
             className="btn-lilac"
             onClick={onAnalyze}
@@ -151,12 +241,37 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
             </div>
           )}
 
-          <div className="segmented" role="group" aria-label="Timeline zoom">
-            {([1, 2, 4] as const).map((z) => (
-              <button key={z} className={zoom === z ? "active" : ""} onClick={() => setZoom(z)}>
-                {z}×
-              </button>
-            ))}
+          {/* Compact +/- Timeline Zoom Stepper (distinct from Playback Speed; supports Numpad +/-/0) */}
+          <div
+            className="stepper-pill"
+            role="group"
+            aria-label="Timeline zoom"
+            title="Timeline zoom (Numpad + / −, Numpad 0 to reset, or Ctrl + Scroll)"
+          >
+            <button
+              type="button"
+              disabled={zoomIdx <= 0}
+              onClick={() => setZoomIdx((i) => Math.max(0, i - 1))}
+              aria-label="Zoom out timeline"
+            >
+              <ZoomOut size={12} />
+            </button>
+            <button
+              type="button"
+              className="stepper-value mono"
+              onClick={() => setZoomIdx(0)}
+              title="Click or press Numpad 0 to reset zoom to 100%"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              disabled={zoomIdx >= ZOOM_LEVELS.length - 1}
+              onClick={() => setZoomIdx((i) => Math.min(ZOOM_LEVELS.length - 1, i + 1))}
+              aria-label="Zoom in timeline"
+            >
+              <ZoomIn size={12} />
+            </button>
           </div>
         </div>
       </div>
@@ -188,8 +303,8 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
             </div>
           </div>
 
-          {/* Track 1: Visual filter (real visual detections only) */}
-          <div className="track-label" title="Detected visual intervals (nudity, kissing, intimacy, swimwear)">
+          {/* Track 1: Visual filter */}
+          <div className="track-label" title="Detected visual intervals (right-click an event for actions)">
             <EyeOff size={13} />
             <span>Visual</span>
           </div>
@@ -208,20 +323,25 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
                   left: `${(ev.start_s / safeDur) * 100}%`,
                   width: `${Math.max(0.8, ((ev.end_s - ev.start_s) / safeDur) * 100)}%`,
                 }}
-                title={`${humanCategory(ev.category)} • ${formatShortTime(ev.start_s)}–${formatShortTime(ev.end_s)} (${Math.round(ev.confidence * 100)}%) • ${ev.review_status}`}
+                title={`${humanCategory(ev.category)} • ${formatShortTime(ev.start_s)}–${formatShortTime(ev.end_s)} (${Math.round(ev.confidence * 100)}%) • ${ev.review_status} • Right-click for actions`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectEvent(ev);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtxMenu({ x: e.clientX, y: e.clientY, ev });
                 }}
               />
             ))}
             <div className="playhead-line" style={{ left: `${playheadPct}%` }} />
           </div>
 
-          {/* Track 2: Audio & Dialogue (real FFmpeg audio waveform + real profanity intervals) */}
+          {/* Track 2: Audio & Dialogue */}
           {showDialogueTrack && (
             <>
-              <div className="track-label" title="Real audio waveform and detected profanity intervals">
+              <div className="track-label" title="Real audio waveform and detected profanity / audio events">
                 <MessageSquare size={13} />
                 <span>Audio</span>
               </div>
@@ -268,10 +388,15 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
                       left: `${(ev.start_s / safeDur) * 100}%`,
                       width: `${Math.max(0.8, ((ev.end_s - ev.start_s) / safeDur) * 100)}%`,
                     }}
-                    title={`Profanity • ${formatShortTime(ev.start_s)}–${formatShortTime(ev.end_s)} • ${ev.review_status}`}
+                    title={`${humanCategory(ev.category)} • ${formatShortTime(ev.start_s)}–${formatShortTime(ev.end_s)} • ${ev.review_status} • Right-click for actions`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onSelectEvent(ev);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCtxMenu({ x: e.clientX, y: e.clientY, ev });
                     }}
                   />
                 ))}
@@ -280,7 +405,7 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
             </>
           )}
 
-          {/* Track 3: Skips / Scene cuts (only shown when real skips or scene cuts exist) */}
+          {/* Track 3: Skips / Scene cuts */}
           {showSceneTrack && (
             <>
               <div className="track-label" title="Skipped intervals and detected scene cuts">
@@ -319,8 +444,8 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
             </>
           )}
 
-          {/* Track 4: Coverage (clearly separates scanned vs unscanned intervals) */}
-          <div className="track-label" title="Scanned vs unscanned intervals">
+          {/* Track 4: Coverage */}
+          <div className="track-label" title={coverageTooltip}>
             <Layers size={13} />
             <span>Coverage</span>
           </div>
@@ -331,9 +456,9 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
                 className="track-clip analyzed"
                 style={{
                   left: `${(iv.start_s / safeDur) * 100}%`,
-                  width: `${((iv.end_s - iv.start_s) / safeDur) * 100}%`,
+                  width: `${Math.max(0.6, ((iv.end_s - iv.start_s) / safeDur) * 100)}%`,
                 }}
-                title={`Scanned: ${formatShortTime(iv.start_s)}–${formatShortTime(iv.end_s)}`}
+                title={`Analyzed: ${formatShortTime(iv.start_s)}–${formatShortTime(iv.end_s)}`}
               />
             ))}
             {coverage?.unanalyzed_intervals.map((iv, idx) => (
@@ -342,22 +467,24 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
                 className="track-clip unanalyzed"
                 style={{
                   left: `${(iv.start_s / safeDur) * 100}%`,
-                  width: `${((iv.end_s - iv.start_s) / safeDur) * 100}%`,
+                  width: `${Math.max(0.6, ((iv.end_s - iv.start_s) / safeDur) * 100)}%`,
                 }}
-                title={`Unscanned: ${formatShortTime(iv.start_s)}–${formatShortTime(iv.end_s)}`}
+                title={`Unanalyzed gap: ${formatShortTime(iv.start_s)}–${formatShortTime(iv.end_s)}`}
               />
             ))}
-            {!coverage && (
-              <div
-                className="track-clip unanalyzed"
-                style={{ left: "0%", width: "100%" }}
-                title="Unscanned clip"
-              />
-            )}
             <div className="playhead-line" style={{ left: `${playheadPct}%` }} />
           </div>
         </div>
       </div>
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={buildEventContextItems(ctxMenu.ev)}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
   );
 };

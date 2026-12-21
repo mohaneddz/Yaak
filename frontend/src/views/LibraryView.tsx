@@ -1,6 +1,21 @@
 import React, { useMemo, useState } from "react";
-import { Clapperboard, FolderPlus, Play, Search, Sparkles } from "lucide-react";
+import {
+  CheckSquare,
+  Clapperboard,
+  Film,
+  FolderPlus,
+  History,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Square,
+  Trash2,
+  Unlink,
+} from "lucide-react";
 import { api } from "../api";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import type { CoverageReport, MediaItem } from "../types";
 import { formatBytes, formatShortTime } from "../utils/format";
 
@@ -14,6 +29,11 @@ interface LibraryViewProps {
   onSelectForStudio: (item: MediaItem) => void;
   onSelectForWatch: (item: MediaItem, resumeAt?: number) => void;
   onBatchAnalyzeUnscanned: (items: MediaItem[]) => void;
+  onRescanItem: (item: MediaItem) => void;
+  onDeleteItems: (ids: string[]) => void;
+  onClearAllLibrary: () => void;
+  onPruneMissing: () => void;
+  onResetResume: (mediaId?: string) => void;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -26,14 +46,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onSelectForStudio,
   onSelectForWatch,
   onBatchAnalyzeUnscanned,
+  onRescanItem,
+  onDeleteItems,
+  onClearAllLibrary,
+  onPruneMissing,
+  onResetResume,
 }) => {
   const [query, setQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState<"all" | "scanned" | "unscanned">("all");
   const [sortBy, setSortBy] = useState<"recent" | "name" | "duration">("recent");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [brokenThumbs, setBrokenThumbs] = useState<Set<string>>(new Set());
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; item: MediaItem } | null>(null);
 
   const unscannedItems = useMemo(
     () => mediaList.filter((m) => !(coverageMap[m.id]?.fully_analyzed ?? false)),
     [mediaList, coverageMap],
+  );
+
+  const hasResumeHistory = useMemo(
+    () => Object.values(resumeMap).some((v) => v > 2),
+    [resumeMap],
   );
 
   const visibleMedia = useMemo(() => {
@@ -54,6 +88,86 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   }, [mediaList, query, filterStatus, sortBy, coverageMap]);
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allVisibleSelected =
+    visibleMedia.length > 0 && visibleMedia.every((m) => selectedIds.has(m.id));
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(visibleMedia.map((m) => m.id)));
+    }
+  };
+
+  const handleDeleteSelected = () => {
+    if (selectedIds.size === 0) return;
+    onDeleteItems(Array.from(selectedIds));
+    setSelectedIds(new Set());
+  };
+
+  const buildCardContextItems = (item: MediaItem): ContextMenuItem[] => {
+    const resumeAt = resumeMap[item.id] ?? 0;
+    return [
+      {
+        id: "studio",
+        label: "Open in Studio",
+        icon: <Clapperboard size={13} />,
+        onSelect: () => onSelectForStudio(item),
+      },
+      {
+        id: "watch",
+        label: resumeAt > 2 ? `Watch (Resume ${formatShortTime(resumeAt)})` : "Watch Filtered",
+        icon: <Play size={13} />,
+        onSelect: () => onSelectForWatch(item, resumeAt > 2 ? resumeAt : 0),
+      },
+      {
+        id: "rescan",
+        label: "Re-scan Clip",
+        icon: <RefreshCw size={13} />,
+        disabled: busy,
+        dividerBefore: true,
+        onSelect: () => onRescanItem(item),
+      },
+      {
+        id: "reset-resume",
+        label: "Reset Resume Position",
+        icon: <RotateCcw size={13} />,
+        disabled: resumeAt <= 2,
+        onSelect: () => onResetResume(item.id),
+      },
+      {
+        id: "select",
+        label: selectedIds.has(item.id) ? "Deselect Item" : "Select Item",
+        icon: selectedIds.has(item.id) ? <CheckSquare size={13} /> : <Square size={13} />,
+        onSelect: () => toggleSelect(item.id),
+      },
+      {
+        id: "remove",
+        label: "Remove from Library",
+        icon: <Trash2 size={13} />,
+        danger: true,
+        dividerBefore: true,
+        onSelect: () => {
+          onDeleteItems([item.id]);
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            next.delete(item.id);
+            return next;
+          });
+        },
+      },
+    ];
+  };
+
   return (
     <div className="page-scroll">
       <div className="page-container">
@@ -62,10 +176,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <h1 className="page-title">Library</h1>
             <p className="muted" style={{ margin: "4px 0 0" }}>
               Local media catalog ({mediaList.length} item{mediaList.length === 1 ? "" : "s"}).
-              Thumbnails stay blurred by default; original files are never modified.
+              Right-click any item for quick actions; original files are never modified.
             </p>
           </div>
-          <div className="row">
+          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
             {unscannedItems.length > 0 && (
               <button
                 disabled={busy}
@@ -86,8 +200,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </div>
 
         {mediaList.length > 0 && (
-          <div className="row" style={{ justifyContent: "space-between", gap: 12 }}>
-            <div className="row" style={{ flex: 1, maxWidth: 380, position: "relative" }}>
+          <div className="library-toolbar">
+            <div className="row" style={{ flex: 1, minWidth: 220, maxWidth: 360, position: "relative" }}>
               <Search
                 size={14}
                 style={{ position: "absolute", left: 10, color: "var(--text-dim)", pointerEvents: "none" }}
@@ -101,7 +215,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               />
             </div>
 
-            <div className="row" style={{ gap: 10 }}>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
               <div className="segmented" role="group" aria-label="Filter by scan state">
                 {(["all", "scanned", "unscanned"] as const).map((f) => (
                   <button
@@ -124,6 +238,95 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <option value="name">Sort: Name</option>
                 <option value="duration">Sort: Duration</option>
               </select>
+
+              <button
+                type="button"
+                onClick={toggleSelectAll}
+                title={allVisibleSelected ? "Deselect all visible" : "Select all visible"}
+                style={{ fontSize: 12, padding: "5px 9px" }}
+              >
+                <span className="row" style={{ gap: 5 }}>
+                  {allVisibleSelected ? <CheckSquare size={13} /> : <Square size={13} />}
+                  {selectedIds.size > 0 ? `${selectedIds.size} selected` : "Select"}
+                </span>
+              </button>
+
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  className="btn-danger"
+                  onClick={handleDeleteSelected}
+                  disabled={busy}
+                  style={{ fontSize: 12, padding: "5px 9px" }}
+                >
+                  <span className="row" style={{ gap: 5 }}>
+                    <Trash2 size={13} /> Remove ({selectedIds.size})
+                  </span>
+                </button>
+              )}
+
+              {hasResumeHistory && (
+                <button
+                  type="button"
+                  onClick={() => onResetResume()}
+                  title="Clear all saved watch resume positions"
+                  style={{ fontSize: 12, padding: "5px 9px" }}
+                >
+                  <span className="row" style={{ gap: 5 }}>
+                    <History size={13} /> Clear History
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onPruneMissing}
+                disabled={busy}
+                title="Remove library entries whose source files were moved or deleted from disk"
+                style={{ fontSize: 12, padding: "5px 9px" }}
+              >
+                <span className="row" style={{ gap: 5 }}>
+                  <Unlink size={13} /> Prune Missing
+                </span>
+              </button>
+
+              {!confirmClear ? (
+                <button
+                  type="button"
+                  className="btn-danger"
+                  disabled={busy}
+                  onClick={() => setConfirmClear(true)}
+                  title="Remove all entries from the Veil library (original video files are never deleted)"
+                  style={{ fontSize: 12, padding: "5px 9px" }}
+                >
+                  <span className="row" style={{ gap: 5 }}>
+                    <Trash2 size={13} /> Clear Library
+                  </span>
+                </button>
+              ) : (
+                <div className="row" style={{ gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn-danger"
+                    style={{ fontSize: 12, padding: "5px 9px", background: "rgba(217,107,120,0.18)" }}
+                    onClick={() => {
+                      setConfirmClear(false);
+                      setSelectedIds(new Set());
+                      onClearAllLibrary();
+                    }}
+                  >
+                    Confirm Clear All?
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ fontSize: 12, padding: "5px 7px" }}
+                    onClick={() => setConfirmClear(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -153,18 +356,52 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               const cov = coverageMap[item.id];
               const isAnalyzed = cov?.fully_analyzed ?? false;
               const resumeAt = resumeMap[item.id] ?? 0;
+              const isSelected = selectedIds.has(item.id);
+              const thumbBroken = brokenThumbs.has(item.id);
 
               return (
                 <div
                   key={item.id}
-                  className={`media-card ${activeMediaId === item.id ? "active" : ""}`}
+                  className={`media-card ${activeMediaId === item.id ? "active" : ""} ${isSelected ? "selected" : ""}`}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setCtxMenu({ x: e.clientX, y: e.clientY, item });
+                  }}
                 >
                   <div className="media-thumb">
-                    <img
-                      src={api.previewUrl(item.id, Math.min(1.0, item.duration_s * 0.25), true)}
-                      alt={item.filename}
-                      loading="lazy"
-                    />
+                    {!thumbBroken ? (
+                      <img
+                        src={api.previewUrl(item.id, Math.min(1.0, item.duration_s * 0.25), true)}
+                        alt={item.filename}
+                        loading="lazy"
+                        onError={() =>
+                          setBrokenThumbs((prev) => {
+                            const next = new Set(prev);
+                            next.add(item.id);
+                            return next;
+                          })
+                        }
+                      />
+                    ) : (
+                      <div className="media-thumb-fallback">
+                        <Film size={24} style={{ opacity: 0.45 }} />
+                        <span>Source file missing</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      className={`media-select-btn ${isSelected ? "checked" : ""}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleSelect(item.id);
+                      }}
+                      title={isSelected ? "Deselect item" : "Select item"}
+                      aria-label={`Select ${item.filename}`}
+                    >
+                      {isSelected ? <CheckSquare size={14} /> : <Square size={14} />}
+                    </button>
+
                     <span
                       className="mono"
                       style={{
@@ -214,7 +451,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       {item.filename}
                     </div>
 
-                    <div className="row muted mono" style={{ fontSize: 11, gap: 8 }}>
+                    <div className="row muted mono" style={{ fontSize: 11, gap: 6, flexWrap: "nowrap", overflow: "hidden" }}>
                       <span>
                         {item.width}×{item.height}
                       </span>
@@ -226,7 +463,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           <span>
                             {item.subtitle_path
                               ? "Subs"
-                              : `${item.embedded_subtitle_count} embedded subs`}
+                              : `${item.embedded_subtitle_count} subs`}
                           </span>
                         </>
                       )}
@@ -242,21 +479,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     <div className="row" style={{ gap: 8, marginTop: 4 }}>
                       <button
                         className="btn-lilac"
-                        style={{ flex: 1 }}
+                        style={{ flex: 1, whiteSpace: "nowrap", padding: "6px 8px" }}
                         onClick={() => onSelectForStudio(item)}
                       >
-                        <span className="row" style={{ justifyContent: "center", gap: 6 }}>
+                        <span className="row" style={{ justifyContent: "center", gap: 5 }}>
                           <Clapperboard size={13} /> Studio
                         </span>
                       </button>
                       <button
-                        style={{ flex: 1 }}
+                        style={{ flex: 1, whiteSpace: "nowrap", padding: "6px 8px" }}
                         onClick={() => onSelectForWatch(item, resumeAt > 2 ? resumeAt : 0)}
                       >
-                        <span className="row" style={{ justifyContent: "center", gap: 6 }}>
-                          <Play size={13} />{" "}
+                        <span className="row" style={{ justifyContent: "center", gap: 5 }}>
+                          <Play size={13} />
                           {resumeAt > 2 && resumeAt < item.duration_s - 3
-                            ? `Resume ${formatShortTime(resumeAt)}`
+                            ? formatShortTime(resumeAt)
                             : "Watch"}
                         </span>
                       </button>
@@ -268,6 +505,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
         )}
       </div>
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={buildCardContextItems(ctxMenu.item)}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import type { PolicyAction } from "../types";
+import type { AudioAction, PolicyAction, SubtitleAction, VisualMethod, VisualTarget } from "../types";
 
 export function formatTimecode(seconds: number, fps = 30): string {
   const s = Math.max(0, seconds);
@@ -104,6 +104,35 @@ export const ACTION_LABELS: Record<PolicyAction, string> = {
   replace_subtitle: "Redact subs",
   skip_interval: "Skip",
   manual_review: "Review",
+};
+
+export const VISUAL_TARGET_LABELS: Record<VisualTarget, string> = {
+  none: "None",
+  sensitive_regions: "Sensitive regions",
+  entire_body: "Entire body",
+  entire_person: "Entire person",
+  entire_frame: "Entire frame",
+};
+
+export const VISUAL_METHOD_LABELS: Record<VisualMethod, string> = {
+  none: "None",
+  blur: "Blur",
+  opaque_hide: "Opaque hide",
+  pixelate: "Pixelate",
+  blackout: "Blackout",
+  skip_interval: "Skip interval",
+};
+
+export const AUDIO_ACTION_LABELS: Record<AudioAction, string> = {
+  original: "Original",
+  mute: "Mute",
+  bleep: "Bleep (1 kHz)",
+};
+
+export const SUBTITLE_ACTION_LABELS: Record<SubtitleAction, string> = {
+  original: "Original",
+  redact: "Redact (███)",
+  replace: "Replace text",
 };
 
 export function humanCategory(category: string): string {

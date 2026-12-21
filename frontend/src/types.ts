@@ -14,6 +14,24 @@ export type PolicyAction =
   | "skip_interval"
   | "manual_review";
 
+export type VisualTarget =
+  | "none"
+  | "sensitive_regions"
+  | "entire_body"
+  | "entire_person"
+  | "entire_frame";
+
+export type VisualMethod =
+  | "none"
+  | "blur"
+  | "opaque_hide"
+  | "pixelate"
+  | "blackout"
+  | "skip_interval";
+
+export type AudioAction = "original" | "mute" | "bleep";
+export type SubtitleAction = "original" | "redact" | "replace";
+
 export type CapabilityStatus = "implemented" | "experimental" | "verification" | "planned";
 
 export type AnalysisMode = "fast" | "balanced" | "thorough" | "adaptive" | "high_frequency" | "every_frame" | "custom";
@@ -114,8 +132,13 @@ export interface SystemDiagnostics {
 
 export interface PolicyRule {
   category: string;
+  enabled?: boolean;
   action: PolicyAction;
   uncertain_action: PolicyAction;
+  visual_target?: VisualTarget;
+  visual_method?: VisualMethod;
+  audio_action?: AudioAction;
+  subtitle_action?: SubtitleAction;
   min_confidence: number;
   padding_s: number;
   region_margin_pct: number;
@@ -146,8 +169,14 @@ export interface EditManifest {
     event_id: string;
     category: string;
     action: PolicyAction;
+    target?: VisualTarget;
+    method?: VisualMethod;
     start_s: number;
     end_s: number;
+    blur_strength?: number;
+    cover_color?: string;
+    region_margin_pct?: number;
+    region_margin_px?: number;
     regions?: TrackedBox[];
   }>;
   audio_ops: Array<{
