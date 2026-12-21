@@ -685,7 +685,7 @@ def run_analysis(
             job_id=job_id,
         )
 
-        if not media.scene_boundaries and inline_scenes:
+        if not was_cancelled:
             db.update_media_scenes(media.id, inline_scenes)
             media.scene_boundaries = inline_scenes
 
@@ -1024,7 +1024,7 @@ def run_shared_visual_and_parallel_audio(
                     continue
                 break
 
-            if inline_scenes and not media.scene_boundaries:
+            if not was_cancelled:
                 db.update_media_scenes(media.id, inline_scenes)
                 media.scene_boundaries = inline_scenes
 
