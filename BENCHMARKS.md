@@ -324,3 +324,20 @@ Full forensic traces, raw metrics JSON, and dark-ink HTML dashboard archived at 
 - **Canonical Mask Composition @ `11:17`:** Eliminated **`4 → 0`** redundant stacked visual ops inside the skipped explicit scene (and suppresses region blurs whenever an equal-or-stronger full-frame blackout/opaque op is active).
 - **Non-Explicit Negative Control Guardrail:** **`0`** false `sexual_activity` promotions across all 7 non-explicit clips (`07_swimwear_beach.mp4`, `11_profanity_clear_kitchen.mp4`, `03_kissing_cinema.mp4`, `02_kissing_sunset.mp4`, `01_kissing_wedding.mp4`, `Better.Call.Saul.S01E01`, `synthetic_test.mp4`).
 - **Playback Speed Sync (`1×`, `1.25×`, `2×`, `4×`):** Direct `requestVideoFrameCallback` local PTS tracking + adaptive onset lead (`45–240 ms`) covers `>= 1` full frame ahead across all playback speeds.
+
+---
+
+## v0.10.1 Viewpoint Robustness Pass (Sexual Activity & Suggestive Disabled, `2026-12-21`)
+
+Full viewpoint-stratified benchmark archived at `D:\Downloads\Tests\VEIL\Viewpoint_Robustness\` (`02_Reports/viewpoint_robustness_dashboard.html`).
+
+| Viewpoint (`n=137` frames) | `NudeNet 320n` | `320n + FlipTTA` | `NudeNet 640m` (`210 ms/f`) | **Pose-Conditioned Track** | `320n` Torso Cov | **Pose-Track Torso Cov** | Mask Frame Area |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Frontal** (`n=101`) | `92.1%` | `93.1%` | `93.1%` | **`100.0%`** | `24.3%` | **`65.9%`** | `23.5%` |
+| **Lateral / Side** (`n=16`) | `87.5%` | `87.5%` | `87.5%` | **`100.0%`** | `11.2%` | **`54.0%`** | `12.6%` |
+| **Cropped** (`n=9`) | `33.3%` | `33.3%` | `33.3%` | **`100.0%`** | `3.9%` | **`84.0%`** | `16.6%` |
+| **Occluded** (`n=11`) | `18.2%` | `18.2%` | `18.2%` | **`36.4%`** | `0.8%` | **`7.4%`** | `4.6%` |
+
+- **Per-Category Recall:** `nudity_explicit`: `92.9%` (`320n`) / `93.9%` (`640m`) → **`100.0%`** (Pose-Conditioned Track); `revealing_clothing`: `52.6%` → **`81.6%`**.
+- **Clothed Sports Negative Control (`0.45` conf):** **`0`** false positives across all models.
+- **Model Decision:** Rejected `NudeNet 640m` as default (`210.19 ms/frame` = `16.2×` slower than `320n`'s `12.95 ms/frame`, with `+0.0%` gain on lateral/cropped/occluded views). Integrated selective **Pose-Conditioned Body-Relative Propagation** (`KeypointRCNN` on confirmed dropout frames only) into `_run_persistent_person_pass()`.
