@@ -750,3 +750,115 @@ def interpolate_tracked_boxes(
         )
 
     return result
+
+
+def apply_asymmetric_mask_smoothing(
+    boxes: list[TrackedBox],
+    frame_width: int,
+    frame_height: int,
+    neighbor_union_radius: int = 1,
+    shrink_rate_per_s: float = 0.22,
+    max_shrink_per_step: float = 0.08,
+    motion_pad_scale: float = 0.28,
+) -> list[TrackedBox]:
+    """
+    Stabilize censorship mask geometry with:
+    1. Neighboring-frame union (`±neighbor_union_radius` when time delta <= 0.65s) so
+       fast motion and brief transitions never slip past mask edges.
+    2. Bidirectional asymmetric smoothing:
+       - Expansion is IMMEDIATE (zero lag when a region grows or moves).
+       - Contraction is SLOW and evidence-driven (capped by `shrink_rate_per_s` and
+         `max_shrink_per_step`), eliminating erratic box pulsing/shrinking while avoiding
+         permanent global box inflation.
+    3. Motion-aware edge padding proportional to center velocity.
+    """
+    if len(boxes) <= 1:
+        return list(boxes)
+
+    ordered = sorted(boxes, key=lambda b: b.timestamp_s)
+    n = len(ordered)
+
+    # 1. Local temporal union over close neighboring observations (<= 0.65s apart)
+    unioned: list[tuple[float, float, float, float, float, float, bool]] = []
+    for i, b in enumerate(ordered):
+        x1, y1 = float(b.x), float(b.y)
+        x2, y2 = float(b.x + b.w), float(b.y + b.h)
+        for j in range(max(0, i - neighbor_union_radius), min(n, i + neighbor_union_radius + 1)):
+            if j == i:
+                continue
+            nb = ordered[j]
+            if abs(nb.timestamp_s - b.timestamp_s) <= 0.65:
+                # Only union if boxes are plausibly the same moving subject (within 1.5x max diag)
+                cx_a, cy_a = b.x + b.w * 0.5, b.y + b.h * 0.5
+                cx_b, cy_b = nb.x + nb.w * 0.5, nb.y + nb.h * 0.5
+                diag = max(32.0, math.hypot(max(b.w, nb.w), max(b.h, nb.h)))
+                if math.hypot(cx_a - cx_b, cy_a - cy_b) <= diag * 1.4:
+                    x1 = min(x1, float(nb.x))
+                    y1 = min(y1, float(nb.y))
+                    x2 = max(x2, float(nb.x + nb.w))
+                    y2 = max(y2, float(nb.y + nb.h))
+        unioned.append((b.timestamp_s, x1, y1, x2, y2, b.confidence, b.interpolated))
+
+    # 2. Forward asymmetric envelope (immediate expand, slow contract)
+    fwd: list[list[float]] = []
+    for i, (t, x1, y1, x2, y2, conf, interp) in enumerate(unioned):
+        cx = 0.5 * (x1 + x2)
+        cy = 0.5 * (y1 + y2)
+        w = max(4.0, x2 - x1)
+        h = max(4.0, y2 - y1)
+        if i == 0:
+            fwd.append([t, cx, cy, w, h, conf])
+            continue
+        pt, pcx, pcy, pw, ph, _ = fwd[-1]
+        dt = max(0.01, min(1.0, t - pt))
+        # Motion-aware directional padding on fast center shifts
+        vx = (cx - pcx) / dt
+        vy = (cy - pcy) / dt
+        pad_x = min(w * 0.22, abs(vx) * dt * motion_pad_scale)
+        pad_y = min(h * 0.22, abs(vy) * dt * motion_pad_scale)
+        target_w = w + 2.0 * pad_x
+        target_h = h + 2.0 * pad_y
+
+        max_shrink = min(max_shrink_per_step, shrink_rate_per_s * dt)
+        # Immediate expand, capped slow shrink
+        nw = target_w if target_w >= pw else max(target_w, pw * (1.0 - max_shrink))
+        nh = target_h if target_h >= ph else max(target_h, ph * (1.0 - max_shrink))
+        # Ensure original raw box [x1..x2, y1..y2] is always 100% enclosed
+        nw = max(nw, x2 - x1)
+        nh = max(nh, y2 - y1)
+        fwd.append([t, cx, cy, nw, nh, conf])
+
+    # 3. Backward asymmetric pass (prevents sudden pre-onset small boxes before expansion)
+    bwd = [row[:] for row in fwd]
+    for i in range(n - 2, -1, -1):
+        t, cx, cy, w, h, conf = bwd[i]
+        nt, _, _, nw_next, nh_next, _ = bwd[i + 1]
+        dt = max(0.01, min(1.0, nt - t))
+        max_shrink = min(max_shrink_per_step, shrink_rate_per_s * dt)
+        # Do not allow frame i to be dramatically smaller than frame i+1 right before it
+        bwd[i][3] = max(w, nw_next * (1.0 - max_shrink))
+        bwd[i][4] = max(h, nh_next * (1.0 - max_shrink))
+
+    out: list[TrackedBox] = []
+    for i, (t, cx, cy, w, h, conf) in enumerate(bwd):
+        _, rx1, ry1, rx2, ry2, _, interp = unioned[i]
+        x1 = min(rx1, cx - w * 0.5)
+        y1 = min(ry1, cy - h * 0.5)
+        x2 = max(rx2, cx + w * 0.5)
+        y2 = max(ry2, cy + h * 0.5)
+        ix1 = max(0, min(frame_width - 4, int(round(x1))))
+        iy1 = max(0, min(frame_height - 4, int(round(y1))))
+        ix2 = max(ix1 + 4, min(frame_width, int(round(x2))))
+        iy2 = max(iy1 + 4, min(frame_height, int(round(y2))))
+        out.append(
+            TrackedBox(
+                timestamp_s=round(t, 3),
+                x=ix1,
+                y=iy1,
+                w=ix2 - ix1,
+                h=iy2 - iy1,
+                confidence=round(conf, 4),
+                interpolated=interp,
+            )
+        )
+    return out

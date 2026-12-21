@@ -54,6 +54,116 @@ from veil.processing.person_tracker import (
 )
 
 
+def _refine_event_boundaries_dense(
+    media: MediaItem,
+    events: list[EventRecord],
+    nudenet: NudeNetAdapter,
+    scene_boundaries: list[float],
+    refine_fps: float = 8.0,
+    pre_window_s: float = 1.0,
+    post_window_s: float = 0.8,
+    min_conf: float = 0.28,
+    max_events: int = 24,
+    cancel_event: threading.Event | None = None,
+) -> list[EventRecord]:
+    """
+    Selective high-frequency boundary refinement for confirmed sensitive visual events:
+    Probes `pre_window_s` before `start_s` and `post_window_s` after `end_s` (clamped to
+    shot boundaries) at `refine_fps` (e.g. 8 FPS) to catch clothing transitions and fast
+    movement that occurred between coarse 2 FPS samples.
+    """
+    sens_cats = {"nudity_explicit", "nudity_partial", "revealing_clothing"}
+    targets = [e for e in events if e.category in sens_cats and not e.uncertain][:max_events]
+    if not targets:
+        return events
+
+    cuts = sorted(c for c in scene_boundaries if 0.05 < c < media.duration_s - 0.05)
+    cap = cv2.VideoCapture(media.file_path)
+    if not cap.isOpened():
+        return events
+    vid_fps = float(cap.get(cv2.CAP_PROP_FPS) or media.fps or 25.0)
+    step = max(1, int(round(vid_fps / max(2.0, refine_fps))))
+
+    def _shot_limits(t: float) -> tuple[float, float]:
+        s0, s1 = 0.0, media.duration_s
+        for c in cuts:
+            if c <= t:
+                s0 = c
+            else:
+                s1 = c
+                break
+        return s0, s1
+
+    try:
+        for ev in targets:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            shot_s0, shot_s1 = _shot_limits(0.5 * (ev.start_s + ev.end_s))
+
+            # 1. Pre-onset backward probe
+            p0 = max(shot_s0, ev.start_s - pre_window_s)
+            p1 = ev.start_s
+            if p1 - p0 >= 0.15:
+                fi0 = max(0, int(round(p0 * vid_fps)))
+                fi1 = max(fi0 + 1, int(round(p1 * vid_fps)))
+                cap.set(cv2.CAP_PROP_POS_FRAMES, fi0)
+                earliest_hit: float | None = None
+                fi = fi0
+                while fi <= fi1:
+                    ok, fr = cap.read()
+                    if not ok or fr is None:
+                        break
+                    if (fi - fi0) % step == 0:
+                        ts = round(fi / vid_fps, 3)
+                        dets = nudenet.detect_frame(fr, ts, fi)
+                        if any(d.category in sens_cats and d.confidence >= min_conf for d in dets):
+                            earliest_hit = ts
+                            break
+                    fi += 1
+                if earliest_hit is not None and earliest_hit < ev.start_s:
+                    new_start = round(max(shot_s0, earliest_hit - 0.12), 3)
+                    if ev.tracked_regions:
+                        first_b = ev.tracked_regions[0]
+                        ev.tracked_regions.insert(
+                            0,
+                            first_b.model_copy(update={"timestamp_s": new_start, "interpolated": True}),
+                        )
+                    ev.start_s = new_start
+                    ev.metadata["boundary_refined_pre"] = True
+
+            # 2. Post-offset forward probe
+            q0 = ev.end_s
+            q1 = min(shot_s1, ev.end_s + post_window_s)
+            if q1 - q0 >= 0.15:
+                fi0 = max(0, int(round(q0 * vid_fps)))
+                fi1 = max(fi0 + 1, int(round(q1 * vid_fps)))
+                cap.set(cv2.CAP_PROP_POS_FRAMES, fi0)
+                latest_hit: float | None = None
+                fi = fi0
+                while fi <= fi1:
+                    ok, fr = cap.read()
+                    if not ok or fr is None:
+                        break
+                    if (fi - fi0) % step == 0:
+                        ts = round(fi / vid_fps, 3)
+                        dets = nudenet.detect_frame(fr, ts, fi)
+                        if any(d.category in sens_cats and d.confidence >= min_conf for d in dets):
+                            latest_hit = ts
+                    fi += 1
+                if latest_hit is not None and latest_hit > ev.end_s:
+                    new_end = round(min(shot_s1, latest_hit + 0.12), 3)
+                    if ev.tracked_regions:
+                        last_b = ev.tracked_regions[-1]
+                        ev.tracked_regions.append(
+                            last_b.model_copy(update={"timestamp_s": new_end, "interpolated": True})
+                        )
+                    ev.end_s = new_end
+                    ev.metadata["boundary_refined_post"] = True
+    finally:
+        cap.release()
+    return events
+
+
 def _run_persistent_person_pass(
     media: MediaItem,
     raw_dets: list[RawFrameDetection],
@@ -737,6 +847,15 @@ def run_analysis(
         )
         if persistent_evs is not None:
             pass1_events = persistent_evs
+            if mode_cfg.adaptive_refine and isinstance(vis_det, NudeNetAdapter) and not was_cancelled:
+                pass1_events = _refine_event_boundaries_dense(
+                    media=media,
+                    events=pass1_events,
+                    nudenet=vis_det,
+                    scene_boundaries=scene_list,
+                    refine_fps=max(6.0, min(12.0, mode_cfg.refine_fps)),
+                    cancel_event=cancel_event,
+                )
         else:
             pass1_events = merge_visual_detections(
                 detections=raw_dets,
@@ -1197,7 +1316,11 @@ def run_shared_visual_and_parallel_audio(
         runs.extend(audio_future.result())
 
     t_fuse0 = time.perf_counter()
-    fused = fuse_multimodal_events(db.list_events(media.id), scene_boundaries=media.scene_boundaries)
+    fused = fuse_multimodal_events(
+        db.list_events(media.id),
+        scene_boundaries=media.scene_boundaries,
+        duration_s=media.duration_s,
+    )
     if stage_timings is not None:
         stage_timings.update(audio_timings)
         stage_timings["fusion_ms"] = round((time.perf_counter() - t_fuse0) * 1000.0, 2)

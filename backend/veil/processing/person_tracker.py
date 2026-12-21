@@ -569,10 +569,26 @@ def synthesize_persistent_person_events(
                 )
             )
 
-        # Densify person & body keyframes across occlusion gaps + pad start/end
-        from veil.processing.tracker import interpolate_tracked_boxes
-        dense_person = interpolate_tracked_boxes(
+        # Densify person & body keyframes across occlusion gaps + asymmetric mask smoothing
+        from veil.processing.tracker import apply_asymmetric_mask_smoothing, interpolate_tracked_boxes
+        smooth_person_kf = apply_asymmetric_mask_smoothing(
             person_keyframes,
+            frame_width=frame_width,
+            frame_height=frame_height,
+            neighbor_union_radius=1,
+            shrink_rate_per_s=0.18,
+            max_shrink_per_step=0.06,
+        )
+        smooth_body_kf = apply_asymmetric_mask_smoothing(
+            body_keyframes,
+            frame_width=frame_width,
+            frame_height=frame_height,
+            neighbor_union_radius=1,
+            shrink_rate_per_s=0.18,
+            max_shrink_per_step=0.06,
+        )
+        dense_person = interpolate_tracked_boxes(
+            smooth_person_kf,
             step_s=interp_step_s,
             pad_start_s=ev_start_s,
             pad_end_s=ev_end_s,
@@ -580,7 +596,7 @@ def synthesize_persistent_person_events(
             frame_height=frame_height,
         )
         dense_body = interpolate_tracked_boxes(
-            body_keyframes,
+            smooth_body_kf,
             step_s=interp_step_s,
             pad_start_s=ev_start_s,
             pad_end_s=ev_end_s,
@@ -591,7 +607,7 @@ def synthesize_persistent_person_events(
         for cat, accum_conf, ev_hits, top_label in confirmed_cats:
             rel_anchor = tr.rel_region_anchor.get(cat)
             sens_keyframes: list[TrackedBox] = []
-            for pbox_tb in person_keyframes:
+            for pbox_tb in smooth_person_kf:
                 obs_match = obs_by_t.get(round(pbox_tb.timestamp_s, 3))
                 anat_list = obs_match.anatomical_boxes.get(cat, []) if obs_match else []
                 if anat_list:
@@ -626,8 +642,16 @@ def synthesize_persistent_person_events(
                         )
                     )
 
-            dense_sens = interpolate_tracked_boxes(
+            smooth_sens_kf = apply_asymmetric_mask_smoothing(
                 sens_keyframes,
+                frame_width=frame_width,
+                frame_height=frame_height,
+                neighbor_union_radius=1,
+                shrink_rate_per_s=0.22,
+                max_shrink_per_step=0.07,
+            )
+            dense_sens = interpolate_tracked_boxes(
+                smooth_sens_kf,
                 step_s=interp_step_s,
                 pad_start_s=ev_start_s,
                 pad_end_s=ev_end_s,

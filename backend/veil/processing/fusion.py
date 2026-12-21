@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 from veil.models import EventRecord, ReviewStatus
+from veil.processing.scene_intelligence import build_hierarchical_scene_events
 
 
 def fuse_multimodal_events(
     events: list[EventRecord],
     scene_boundaries: list[float] | None = None,
+    duration_s: float | None = None,
+    conservative_scene_protection: bool = False,
 ) -> list[EventRecord]:
     """
     Canonical multimodal evidence fusion combining anatomical detections, person tracks,
@@ -87,4 +90,25 @@ def fuse_multimodal_events(
         if not dup:
             reconciled_prof.append(ev)
 
-    return sorted(non_prof + reconciled_prof, key=lambda e: (e.start_s, e.end_s))
+    # 4. Hierarchical Scene Intelligence: synthesize persistent scene-level sexual_activity
+    #    events from sustained explicit anatomical tracks + corroborating audio/semantic cues
+    all_events = non_prof + reconciled_prof
+    inferred_dur = duration_s or (max((e.end_s for e in all_events), default=0.0) + 0.5)
+    if all_events and inferred_dur > 0:
+        sample_ev = all_events[0]
+        existing_hier = [
+            e for e in all_events
+            if e.category == "sexual_activity" and e.source_model == "hierarchical_scene_intelligence"
+        ]
+        if not existing_hier:
+            scene_evs = build_hierarchical_scene_events(
+                events=all_events,
+                media_id=sample_ev.media_id,
+                run_id=sample_ev.run_id,
+                duration_s=inferred_dur,
+                scene_boundaries=cuts,
+                conservative_scene_protection=conservative_scene_protection,
+            )
+            all_events.extend(scene_evs)
+
+    return sorted(all_events, key=lambda e: (e.start_s, e.end_s))
