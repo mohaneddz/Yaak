@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Maximize2,
+  Minus,
   Pause,
   Play,
+  Plus,
   Shield,
   SkipBack,
   SkipForward,
@@ -40,7 +42,7 @@ interface CinemaViewportProps {
   onJumpNextEvent: () => void;
 }
 
-const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
 
 export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   media,
@@ -59,6 +61,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const pixelCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const bleepCtxRef = useRef<AudioContext | null>(null);
   const bleepOscRef = useRef<OscillatorNode | null>(null);
   const bleepGainRef = useRef<GainNode | null>(null);
@@ -88,6 +91,29 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       videoRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate, media.id]);
+
+  // Numpad playback speed shortcuts: Numpad * / Shift+Numpad+ faster, Numpad / / Shift+Numpad- slower
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.code === "NumpadMultiply" || (e.shiftKey && e.code === "NumpadAdd")) {
+        e.preventDefault();
+        setPlaybackRate((cur) => {
+          const idx = PLAYBACK_RATES.findIndex((r) => r >= cur - 0.001);
+          return PLAYBACK_RATES[Math.min(PLAYBACK_RATES.length - 1, (idx < 0 ? 3 : idx) + 1)];
+        });
+      } else if (e.code === "NumpadDivide" || (e.shiftKey && e.code === "NumpadSubtract")) {
+        e.preventDefault();
+        setPlaybackRate((cur) => {
+          const idx = PLAYBACK_RATES.findIndex((r) => r >= cur - 0.001);
+          return PLAYBACK_RATES[Math.max(0, (idx < 0 ? 3 : idx) - 1)];
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Brief zero-leak guard whenever the active policy/manifest changes in live overlay mode
   const manifestSig = manifest
@@ -322,23 +348,47 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     manifest?.visual_ops.filter((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s) ??
     [];
 
-  const fullFrameBlackout = !isStrictMode && activeVisualOps.some((op) => op.action === "cover_frame");
-  const fullFrameBlur = !isStrictMode && activeVisualOps.some((op) => op.action === "obscure_frame");
+  const resolveOpTarget = (op: EditManifest["visual_ops"][number]) =>
+    op.target ??
+    (op.action === "cover_frame" || op.action === "obscure_frame" ? "entire_frame" : "sensitive_regions");
+
+  const resolveOpMethod = (op: EditManifest["visual_ops"][number]) =>
+    op.method ??
+    (op.action === "cover_frame"
+      ? "blackout"
+      : op.action === "cover_region" || op.action === "cover_person"
+        ? "opaque_hide"
+        : "blur");
+
+  const fullFrameBlackout =
+    !isStrictMode &&
+    activeVisualOps.some(
+      (op) =>
+        resolveOpTarget(op) === "entire_frame" &&
+        (resolveOpMethod(op) === "blackout" || resolveOpMethod(op) === "opaque_hide"),
+    );
+  const fullFrameBlur =
+    !isStrictMode &&
+    activeVisualOps.some(
+      (op) => resolveOpTarget(op) === "entire_frame" && resolveOpMethod(op) === "blur",
+    );
+  const fullFramePixelateOp =
+    !isStrictMode
+      ? activeVisualOps.find(
+          (op) => resolveOpTarget(op) === "entire_frame" && resolveOpMethod(op) === "pixelate",
+        ) ?? null
+      : null;
+
   const unscannedBlur = !isStrictMode && inUnanalyzed && unscannedBehavior === "blur";
   const unscannedCover = !isStrictMode && inUnanalyzed && unscannedBehavior === "cover";
   const opaqueCurtainActive =
     !isStrictMode && (isTransitioning || fullFrameBlackout || activeSkip !== null || unscannedCover);
 
   const activeOverlayBoxes = activeVisualOps
-    .filter(
-      (op) =>
-        op.action === "blur_region" ||
-        op.action === "cover_region" ||
-        op.action === "blur_person" ||
-        op.action === "cover_person",
-    )
+    .filter((op) => resolveOpTarget(op) !== "entire_frame" && resolveOpMethod(op) !== "none")
     .map((op) => {
-      // Use canonical manifest.regions (already holds whole-person geometry when blur_person/cover_person)
+      const method = resolveOpMethod(op);
+      const strength = op.blur_strength ?? 25;
       const boxes =
         op.regions && op.regions.length > 0
           ? op.regions
@@ -346,7 +396,8 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       if (boxes.length === 0) {
         return {
           key: op.event_id,
-          opaque: op.action === "cover_region" || op.action === "cover_person",
+          method,
+          strength,
           left: 0,
           top: 0,
           width: 100,
@@ -377,15 +428,83 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           }
         }
       }
+      // Apply spatial margin identically to backend renderer
+      const mpct = op.region_margin_pct ?? 0;
+      const mpx = op.region_margin_px ?? 0;
+      const dx = Math.max(mpx, w * mpct);
+      const dy = Math.max(mpx, h * mpct);
+      const x1 = Math.max(0, x - dx);
+      const y1 = Math.max(0, y - dy);
+      const x2 = Math.min(media.width, x + w + dx);
+      const y2 = Math.min(media.height, y + h + dy);
       return {
         key: op.event_id,
-        opaque: op.action === "cover_region" || op.action === "cover_person",
-        left: (x / Math.max(1, media.width)) * 100,
-        top: (y / Math.max(1, media.height)) * 100,
-        width: (w / Math.max(1, media.width)) * 100,
-        height: (h / Math.max(1, media.height)) * 100,
+        method,
+        strength,
+        left: (x1 / Math.max(1, media.width)) * 100,
+        top: (y1 / Math.max(1, media.height)) * 100,
+        width: (Math.max(2, x2 - x1) / Math.max(1, media.width)) * 100,
+        height: (Math.max(2, y2 - y1) / Math.max(1, media.height)) * 100,
       };
     });
+
+  // Live genuine pixelation canvas renderer (draws pixel-mosaic only over active pixelate ROIs)
+  const hasPixelate =
+    !isStrictMode &&
+    !opaqueCurtainActive &&
+    (fullFramePixelateOp !== null || activeOverlayBoxes.some((b) => b.method === "pixelate"));
+
+  useEffect(() => {
+    const canvas = pixelCanvasRef.current;
+    const vid = videoRef.current;
+    if (!canvas || !vid || !hasPixelate || vid.videoWidth <= 0 || vid.videoHeight <= 0) {
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+    const cw = vid.videoWidth;
+    const ch = vid.videoHeight;
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.imageSmoothingEnabled = false;
+
+    const drawPixelBox = (bx: number, by: number, bw: number, bh: number, strength: number) => {
+      const block = Math.max(8, Math.round(strength * 0.65));
+      const sw = Math.max(2, Math.floor(bw / block));
+      const sh = Math.max(2, Math.floor(bh / block));
+      const off = document.createElement("canvas");
+      off.width = sw;
+      off.height = sh;
+      const octx = off.getContext("2d");
+      if (!octx) return;
+      octx.drawImage(vid, bx, by, bw, bh, 0, 0, sw, sh);
+      ctx.drawImage(off, 0, 0, sw, sh, bx, by, bw, bh);
+    };
+
+    try {
+      if (fullFramePixelateOp) {
+        drawPixelBox(0, 0, cw, ch, fullFramePixelateOp.blur_strength ?? 28);
+      } else {
+        for (const b of activeOverlayBoxes) {
+          if (b.method !== "pixelate") continue;
+          const rx = (b.left / 100) * cw;
+          const ry = (b.top / 100) * ch;
+          const rw = (b.width / 100) * cw;
+          const rh = (b.height / 100) * ch;
+          drawPixelBox(rx, ry, rw, rh, b.strength);
+        }
+      }
+    } catch {
+      // Fallback safely if frame not ready
+    }
+  }, [hasPixelate, fullFramePixelateOp, activeOverlayBoxes, currentTimeS]);
 
   const activeSubCue = subtitleCues.find(
     (c) => currentTimeS >= c.start_s && currentTimeS <= c.end_s,
@@ -432,6 +551,18 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
 
         {/* Live censorship mask & zero-leak safety curtain */}
         <div className="cinema-overlay-layer">
+          <canvas
+            ref={pixelCanvasRef}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              display: hasPixelate ? "block" : "none",
+              pointerEvents: "none",
+            }}
+          />
           {opaqueCurtainActive && (
             <div
               style={{
@@ -456,18 +587,28 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           )}
           {!isStrictMode &&
             !opaqueCurtainActive &&
-            activeOverlayBoxes.map((b) => (
-              <div
-                key={b.key}
-                className={`region-veil-box ${b.opaque ? "opaque" : ""}`}
-                style={{
-                  left: `${b.left}%`,
-                  top: `${b.top}%`,
-                  width: `${b.width}%`,
-                  height: `${b.height}%`,
-                }}
-              />
-            ))}
+            activeOverlayBoxes
+              .filter((b) => b.method !== "pixelate")
+              .map((b) => (
+                <div
+                  key={b.key}
+                  className={`region-veil-box ${b.method === "opaque_hide" || b.method === "blackout" ? "opaque" : ""}`}
+                  style={{
+                    left: `${b.left}%`,
+                    top: `${b.top}%`,
+                    width: `${b.width}%`,
+                    height: `${b.height}%`,
+                    background:
+                      b.method === "blackout"
+                        ? "#000000"
+                        : b.method === "opaque_hide"
+                          ? "#14101c"
+                          : undefined,
+                    backdropFilter: b.method === "blur" ? `blur(${Math.max(8, Math.round(b.strength * 0.75))}px)` : undefined,
+                    WebkitBackdropFilter: b.method === "blur" ? `blur(${Math.max(8, Math.round(b.strength * 0.75))}px)` : undefined,
+                  }}
+                />
+              ))}
         </div>
 
         {/* Live Subtitle & Redaction overlay */}
@@ -538,19 +679,48 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             aria-label="Volume"
           />
 
-          <select
-            value={playbackRate}
-            onChange={(e) => setPlaybackRate(parseFloat(e.target.value) || 1)}
+          <div
+            className="stepper-pill"
+            role="group"
             aria-label="Playback speed"
-            title="Playback speed"
-            style={{ padding: "3px 24px 3px 8px", fontSize: 11.5, marginLeft: 4 }}
+            title="Playback speed (Numpad / and *, or Shift + Numpad − / +)"
+            style={{ marginLeft: 4 }}
           >
-            {PLAYBACK_RATES.map((r) => (
-              <option key={r} value={r}>
-                {r}×
-              </option>
-            ))}
-          </select>
+            <button
+              type="button"
+              disabled={playbackRate <= PLAYBACK_RATES[0]}
+              onClick={() =>
+                setPlaybackRate((cur) => {
+                  const idx = PLAYBACK_RATES.findIndex((r) => r >= cur - 0.001);
+                  return PLAYBACK_RATES[Math.max(0, (idx < 0 ? 3 : idx) - 1)];
+                })
+              }
+              aria-label="Slower playback"
+            >
+              <Minus size={11} />
+            </button>
+            <button
+              type="button"
+              className="stepper-value mono"
+              onClick={() => setPlaybackRate(1)}
+              title="Click to reset playback speed to 1×"
+            >
+              {playbackRate}×
+            </button>
+            <button
+              type="button"
+              disabled={playbackRate >= PLAYBACK_RATES[PLAYBACK_RATES.length - 1]}
+              onClick={() =>
+                setPlaybackRate((cur) => {
+                  const idx = PLAYBACK_RATES.findIndex((r) => r >= cur - 0.001);
+                  return PLAYBACK_RATES[Math.min(PLAYBACK_RATES.length - 1, (idx < 0 ? 3 : idx) + 1)];
+                })
+              }
+              aria-label="Faster playback"
+            >
+              <Plus size={11} />
+            </button>
+          </div>
 
           {!media.browser_compatible && media.audio_stream_count > 1 && (
             <select

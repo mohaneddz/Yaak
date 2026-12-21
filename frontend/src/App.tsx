@@ -101,6 +101,24 @@ export default function App() {
     }
   };
   const [safePreview, setSafePreview] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const w = Number(localStorage.getItem("veil_sidebar_width"));
+      if (w >= 300 && w <= 620) return w;
+    } catch {
+      // ignore
+    }
+    return 390;
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const handleResizeSidebar = (nextW: number) => {
+    setSidebarWidth(nextW);
+    try {
+      localStorage.setItem("veil_sidebar_width", String(nextW));
+    } catch {
+      // ignore
+    }
+  };
   const [openMediaModal, setOpenMediaModal] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [filePathInput, setFilePathInput] = useState("");
@@ -353,13 +371,11 @@ export default function App() {
 
   const handleQuickRuleChange = async (category: string, patch: Partial<PolicyRule>) => {
     if (!activePolicy) return;
-    const syncedPatch: Partial<PolicyRule> =
-      patch.action !== undefined && patch.uncertain_action === undefined
-        ? { ...patch, uncertain_action: patch.action }
-        : patch;
+    const prevRule = activePolicy.rules[category];
+    const nextRule: PolicyRule = { ...prevRule, ...patch };
     const nextRules: Record<string, PolicyRule> = {
       ...activePolicy.rules,
-      [category]: { ...activePolicy.rules[category], ...syncedPatch },
+      [category]: nextRule,
     };
     setPolicies((prev) =>
       prev.map((p) => (p.id === activePolicy.id ? { ...p, rules: nextRules } : p)),
@@ -491,6 +507,113 @@ export default function App() {
       }
     }
     setBusy(null);
+  };
+
+  const handleDeleteEvent = async (ev: EventRecord) => {
+    if (!activeMedia) return;
+    try {
+      await api.deleteEvent(ev.id);
+      setEvents((prev) => prev.filter((x) => x.id !== ev.id));
+      if (selectedEventId === ev.id) setSelectedEventId(null);
+      await refreshManifest(activeMedia.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete event");
+    }
+  };
+
+  const handleDeleteMediaItems = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    setError(null);
+    try {
+      await api.batchDeleteMedia(ids);
+      const idSet = new Set(ids);
+      setMediaList((prev) => prev.filter((m) => !idSet.has(m.id)));
+      if (activeMedia && idSet.has(activeMedia.id)) {
+        setActiveMedia(null);
+        setEvents([]);
+        setManifest(null);
+        setSelectedEventId(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to remove media items");
+    }
+  };
+
+  const handleClearAllLibrary = async () => {
+    setError(null);
+    try {
+      await api.clearAllMedia();
+      setMediaList([]);
+      setActiveMedia(null);
+      setEvents([]);
+      setManifest(null);
+      setSelectedEventId(null);
+      setCoverageMap({});
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to clear library");
+    }
+  };
+
+  const handlePruneMissing = async () => {
+    setError(null);
+    try {
+      const res = await api.pruneMissingMedia();
+      if (res.pruned_ids.length > 0) {
+        const idSet = new Set(res.pruned_ids);
+        setMediaList((prev) => prev.filter((m) => !idSet.has(m.id)));
+        if (activeMedia && idSet.has(activeMedia.id)) {
+          setActiveMedia(null);
+          setEvents([]);
+          setManifest(null);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to prune missing files");
+    }
+  };
+
+  const handleResetResume = (mediaId?: string) => {
+    setResumeMap((prev) => {
+      const next = mediaId ? { ...prev } : {};
+      if (mediaId) delete next[mediaId];
+      try {
+        localStorage.setItem("veil_resume_map", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleRescanItem = async (item: MediaItem) => {
+    setError(null);
+    const jid = crypto.randomUUID();
+    setActiveJobId(jid);
+    setBusy(`Re-scanning ${item.filename}…`);
+    try {
+      const res = await api.analyzeMedia(item.id, {
+        detector_ids: analysisSettings.detectorIds,
+        analysis_mode: analysisSettings.analysisMode,
+        sample_fps: analysisSettings.sampleFps,
+        min_confidence: analysisSettings.minConfidence,
+        max_gap_s: analysisSettings.maxGapS,
+        pad_s: analysisSettings.padS,
+        region_margin_pct: analysisSettings.regionMarginPct,
+        respect_scene_boundaries: analysisSettings.respectSceneBoundaries,
+        force_rerun: true,
+        job_id: jid,
+      });
+      setCoverageMap((prev) => ({ ...prev, [item.id]: res.coverage }));
+      if (activeMedia?.id === item.id) {
+        setEvents(res.events);
+        await refreshManifest(item.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed re-scanning ${item.filename}`);
+    } finally {
+      setActiveJobId(null);
+      setBusy(null);
+    }
   };
 
   const handleEditEventInterval = async (ev: EventRecord, startS: number, endS: number) => {
@@ -694,6 +817,11 @@ export default function App() {
               setView("watch");
             }}
             onBatchAnalyzeUnscanned={handleBatchAnalyzeUnscanned}
+            onRescanItem={handleRescanItem}
+            onDeleteItems={handleDeleteMediaItems}
+            onClearAllLibrary={handleClearAllLibrary}
+            onPruneMissing={handlePruneMissing}
+            onResetResume={handleResetResume}
           />
         )}
 
@@ -755,6 +883,8 @@ export default function App() {
                       setSelectedEventId(ev.id);
                       setCurrentTimeS(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
                     }}
+                    onReviewEvent={handleReviewEvent}
+                    onDeleteEvent={handleDeleteEvent}
                     onAnalyze={handleAnalyze}
                   />
                 </>
@@ -777,13 +907,24 @@ export default function App() {
             </div>
 
             <StudioInspector
+              policies={policies}
               policy={activePolicy}
               selectedEvent={selectedEvent}
               events={events}
               mediaFps={activeMedia?.fps ?? 30}
               mediaDuration={activeMedia?.duration_s ?? 0}
+              width={sidebarWidth}
+              collapsed={sidebarCollapsed}
+              onResizeWidth={handleResizeSidebar}
+              onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+              onSelectPolicy={handleSelectPolicy}
               onQuickRuleChange={handleQuickRuleChange}
+              onSelectEvent={(ev) => {
+                setSelectedEventId(ev.id);
+                setCurrentTimeS(Number(((ev.start_s + ev.end_s) / 2).toFixed(3)));
+              }}
               onReviewEvent={handleReviewEvent}
+              onDeleteEvent={handleDeleteEvent}
               onBatchReviewEvents={handleBatchReviewEvents}
               onEditEventInterval={handleEditEventInterval}
               onClearSelection={() => setSelectedEventId(null)}
