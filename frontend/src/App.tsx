@@ -345,11 +345,21 @@ export default function App() {
       }
 
       let lastErr: unknown = null;
+      // Wait for /api/health first so we don't spam 5 proxy requests per tick while uvicorn warms up
+      let healthy: Awaited<ReturnType<typeof api.health>> | null = null;
       for (let attempt = 0; attempt < 25; attempt++) {
         if (cancelled) return;
         try {
-          const [h, d, m, p, appCfg] = await Promise.all([
-            api.health(),
+          healthy = await api.health();
+          break;
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => window.setTimeout(r, 350));
+        }
+      }
+      if (healthy && !cancelled) {
+        try {
+          const [d, m, p, appCfg] = await Promise.all([
             api.listDetectors(),
             api.listMedia(),
             api.listPolicies(),
@@ -358,7 +368,7 @@ export default function App() {
           if (cancelled) return;
           setError(null);
           setNeedsFirstRunSetup(false);
-          setHealth(h);
+          setHealth(healthy);
           setDetectors(d.detectors);
           setMediaList(m);
           setPolicies(p);
@@ -388,7 +398,6 @@ export default function App() {
           return;
         } catch (err) {
           lastErr = err;
-          await new Promise((r) => window.setTimeout(r, 350));
         }
       }
       if (!cancelled) {
