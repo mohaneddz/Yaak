@@ -244,6 +244,37 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
               </button>
             </div>
 
+            {(() => {
+              const sceneId = selectedEvent.metadata?.scene_id;
+              const sameSceneIds = events
+                .filter(
+                  (e) =>
+                    e.category === selectedEvent.category &&
+                    (sceneId !== undefined ? e.metadata?.scene_id === sceneId : true),
+                )
+                .map((e) => e.id);
+              if (sameSceneIds.length <= 1) return null;
+              return (
+                <div className="row" style={{ gap: 6 }}>
+                  <button
+                    style={{ flex: 1, fontSize: 11.5 }}
+                    onClick={() => onBatchReviewEvents(sameSceneIds, "confirmed")}
+                    title="Confirm all matching events in this scene/track"
+                  >
+                    Confirm scene ({sameSceneIds.length})
+                  </button>
+                  <button
+                    className="btn-danger"
+                    style={{ flex: 1, fontSize: 11.5 }}
+                    onClick={() => onBatchReviewEvents(sameSceneIds, "rejected")}
+                    title="Dismiss all matching events in this scene/track"
+                  >
+                    Dismiss scene
+                  </button>
+                </div>
+              );
+            })()}
+
             <button
               className="btn-ghost"
               style={{ padding: "4px 0", textAlign: "left", fontSize: 11.5 }}

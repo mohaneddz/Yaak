@@ -62,7 +62,7 @@ export default function App() {
   const [exportResult, setExportResult] = useState<ExportResult | null>(null);
 
   const [analysisSettings, setAnalysisSettings] = useState<AnalysisSettings>({
-    detectorIds: ["nudenet_320n", "clip_context_vitb32", "subtitle_profanity", "whisper_profanity"],
+    detectorIds: ["nudenet_320n", "semantic_temporal_mobileclip2", "subtitle_profanity", "whisper_profanity"],
     analysisMode: "thorough",
     sampleFps: 2,
     minConfidence: 0.35,
@@ -188,7 +188,8 @@ export default function App() {
               (det) =>
                 det.status !== "planned" &&
                 det.id !== "synthetic_marker" &&
-                det.id !== "clap_ipa_kws",
+                det.id !== "clap_ipa_kws" &&
+                det.id !== "clip_context_vitb32",
             )
             .map((det) => det.id);
           if (availReal.length > 0) {
