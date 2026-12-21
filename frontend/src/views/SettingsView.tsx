@@ -61,7 +61,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     subtitles_bytes: number;
     total_bytes: number;
   } | null>(null);
-  const [profLangs, setProfLangs] = useState<string[]>(["en", "fr", "ar"]);
+  const [profLangs, setProfLangs] = useState<string[]>(["en", "fr", "ar", "darija"]);
   const [customTermsText, setCustomTermsText] = useState("");
   const [profSavedMsg, setProfSavedMsg] = useState<string | null>(null);
 
@@ -374,31 +374,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <section className="surface-block stack" style={{ gap: 12 }}>
           <div className="row" style={{ justifyContent: "space-between" }}>
             <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
-              Profanity Dictionaries (EN / FR / AR & Custom)
+              Spoken & Subtitle Profanity Languages
             </h2>
             <button className="btn-lilac" onClick={handleSaveProfanity} style={{ padding: "5px 12px" }}>
               {profSavedMsg ?? "Save Dictionary"}
             </button>
           </div>
 
-          <div className="row" style={{ gap: 16 }}>
-            {(["en", "fr", "ar"] as const).map((lang) => (
-              <label key={lang} className="veil-switch">
+          <div className="row" style={{ gap: 16, flexWrap: "wrap" }}>
+            {(
+              [
+                { id: "en", label: "English" },
+                { id: "fr", label: "French" },
+                { id: "ar", label: "Arabic (MSA)" },
+                { id: "darija", label: "Algerian Darija" },
+              ] as const
+            ).map((lang) => (
+              <label key={lang.id} className="veil-switch">
                 <input
                   type="checkbox"
-                  checked={profLangs.includes(lang)}
+                  checked={profLangs.includes(lang.id)}
                   onChange={(e) =>
                     setProfLangs((prev) =>
-                      e.target.checked ? Array.from(new Set([...prev, lang])) : prev.filter((l) => l !== lang),
+                      e.target.checked
+                        ? Array.from(new Set([...prev, lang.id]))
+                        : prev.filter((l) => l !== lang.id),
                     )
                   }
                 />
                 <span className="switch-track">
                   <span className="switch-thumb" />
                 </span>
-                <span className="mono" style={{ textTransform: "uppercase" }}>
-                  {lang}
-                </span>
+                <span>{lang.label}</span>
               </label>
             ))}
           </div>

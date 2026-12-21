@@ -154,7 +154,7 @@ class AnalysisRequest(BaseModel):
     respect_scene_boundaries: bool = True
     force_rerun: bool = False
     profanity_terms: list[str] | None = None
-    whisper_model_size: str = "tiny.en"
+    whisper_model_size: str = "base"
     job_id: str | None = None
 
 

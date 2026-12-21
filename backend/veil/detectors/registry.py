@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 from veil.detectors.base import VisualDetector
+from veil.detectors.clap_ipa_kws import ClapIpaKwsAdapter
 from veil.detectors.clip_context_adapter import ClipContextAdapter
 from veil.detectors.nudenet_adapter import NudeNetAdapter
 from veil.detectors.subtitle_profanity import SubtitleProfanityDetector
@@ -32,8 +33,13 @@ def get_subtitle_profanity_detector() -> SubtitleProfanityDetector:
 
 
 @lru_cache(maxsize=4)
-def get_whisper_profanity_detector(model_size: str = "tiny.en") -> WhisperProfanityDetector:
+def get_whisper_profanity_detector(model_size: str = "base") -> WhisperProfanityDetector:
     return WhisperProfanityDetector(model_size=model_size)
+
+
+@lru_cache(maxsize=2)
+def get_clap_ipa_kws_detector(variant: str = "tiny") -> ClapIpaKwsAdapter:
+    return ClapIpaKwsAdapter(variant=variant)
 
 
 def get_visual_detector(detector_id: str) -> VisualDetector:
@@ -53,6 +59,7 @@ def list_all_detectors() -> list[DetectorInfo]:
         get_clip_context_detector().info(),
         get_subtitle_profanity_detector().info(),
         get_whisper_profanity_detector().info(),
+        get_clap_ipa_kws_detector().info(),
         get_synthetic_detector().info(),
         DetectorInfo(
             id="violence_detector",

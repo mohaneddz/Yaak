@@ -14,9 +14,11 @@ import numpy as np
 from veil.config import DATA_DIR
 from veil.db import Database, utc_now
 from veil.detectors.base import RawFrameDetection
+from veil.detectors.clap_ipa_kws import ClapIpaKwsAdapter
 from veil.detectors.clip_context_adapter import ClipContextAdapter
 from veil.detectors.nudenet_adapter import NudeNetAdapter
 from veil.detectors.registry import (
+    get_clap_ipa_kws_detector,
     get_subtitle_profanity_detector,
     get_visual_detector,
     get_whisper_profanity_detector,
@@ -136,6 +138,19 @@ def run_analysis(
                 languages=prof_cfg["languages"],
                 custom_terms=prof_cfg["custom_terms"],
             )
+            # Clip out-of-range subtitle events past the video duration
+            events = [e for e in events if e.start_s < media.duration_s]
+            # Reconcile acoustic profanity against existing subtitle profanity to prevent duplicate events
+            existing_sub_evs = [
+                e for e in db.list_events(media.id)
+                if e.category == "profanity" and e.source_model == SubtitleProfanityDetector.DETECTOR_ID
+            ]
+            if existing_sub_evs:
+                events = [
+                    ev for ev in events
+                    if not any(ev.start_s <= s.end_s + 0.5 and ev.end_s >= s.start_s - 0.5 for s in existing_sub_evs)
+                ]
+
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             run_rec = AnalysisRunRecord(
                 id=run_id,
@@ -146,6 +161,66 @@ def run_analysis(
                 settings_hash=settings_hash,
                 settings=settings,
                 status="completed",
+                cached=False,
+                event_count=len(events),
+                duration_ms=elapsed_ms,
+                frame_count=0,
+                analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)],
+                created_at=utc_now(),
+            )
+            db.save_analysis_run(run_rec)
+            db.replace_events_for_detector(media.id, info.id, events)
+            runs.append(run_rec)
+            continue
+
+        if detector_id == ClapIpaKwsAdapter.DETECTOR_ID:
+            if not media.has_audio:
+                continue
+            kws_det = get_clap_ipa_kws_detector("tiny")
+            info = kws_det.info()
+            prof_cfg = db.get_profanity_settings()
+            settings = {
+                "variant": kws_det.variant,
+                "languages": sorted(prof_cfg["languages"]),
+                "custom_terms": sorted(prof_cfg["custom_terms"]),
+            }
+            settings_hash = _hash_settings(settings)
+            if not req.force_rerun:
+                cached = db.find_cached_run(media.fingerprint, info.id, info.model_version, settings_hash)
+                if cached:
+                    runs.append(cached)
+                    continue
+
+            job_registry.update_progress(job_id, stage="Scanning audio with CLAP-IPA Keyword Spotter…")
+            t0 = time.perf_counter()
+            run_id = str(uuid.uuid4())
+            events = kws_det.detect_media(
+                media_path=media.file_path,
+                media_id=media.id,
+                run_id=run_id,
+                languages=prof_cfg["languages"],
+                custom_terms=prof_cfg["custom_terms"],
+                cancel_event=cancel_event,
+            )
+            existing_sub_evs = [
+                e for e in db.list_events(media.id)
+                if e.category == "profanity" and e.source_model == SubtitleProfanityDetector.DETECTOR_ID
+            ]
+            if existing_sub_evs:
+                events = [
+                    ev for ev in events
+                    if not any(ev.start_s <= s.end_s + 0.5 and ev.end_s >= s.start_s - 0.5 for s in existing_sub_evs)
+                ]
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            run_rec = AnalysisRunRecord(
+                id=run_id,
+                media_id=media.id,
+                fingerprint=media.fingerprint,
+                detector_id=info.id,
+                model_version=info.model_version,
+                settings_hash=settings_hash,
+                settings=settings,
+                status="cancelled" if (cancel_event is not None and cancel_event.is_set()) else "completed",
                 cached=False,
                 event_count=len(events),
                 duration_ms=elapsed_ms,
@@ -195,6 +270,17 @@ def run_analysis(
                 db.update_media_subtitle(media.id, str(srt_written))
                 media.subtitle_path = str(srt_written)
 
+            # Reconcile acoustic profanity against existing subtitle profanity to prevent duplicate events
+            existing_sub_evs = [
+                e for e in db.list_events(media.id)
+                if e.category == "profanity" and e.source_model == SubtitleProfanityDetector.DETECTOR_ID
+            ]
+            if existing_sub_evs:
+                events = [
+                    ev for ev in events
+                    if not any(ev.start_s <= s.end_s + 0.5 and ev.end_s >= s.start_s - 0.5 for s in existing_sub_evs)
+                ]
+
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             run_rec = AnalysisRunRecord(
                 id=run_id,
@@ -205,6 +291,66 @@ def run_analysis(
                 settings_hash=settings_hash,
                 settings=settings,
                 status="completed",
+                cached=False,
+                event_count=len(events),
+                duration_ms=elapsed_ms,
+                frame_count=0,
+                analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)],
+                created_at=utc_now(),
+            )
+            db.save_analysis_run(run_rec)
+            db.replace_events_for_detector(media.id, info.id, events)
+            runs.append(run_rec)
+            continue
+
+        if detector_id == ClapIpaKwsAdapter.DETECTOR_ID:
+            if not media.has_audio:
+                continue
+            kws_det = get_clap_ipa_kws_detector("tiny")
+            info = kws_det.info()
+            prof_cfg = db.get_profanity_settings()
+            settings = {
+                "variant": kws_det.variant,
+                "languages": sorted(prof_cfg["languages"]),
+                "custom_terms": sorted(prof_cfg["custom_terms"]),
+            }
+            settings_hash = _hash_settings(settings)
+            if not req.force_rerun:
+                cached = db.find_cached_run(media.fingerprint, info.id, info.model_version, settings_hash)
+                if cached:
+                    runs.append(cached)
+                    continue
+
+            job_registry.update_progress(job_id, stage="Scanning audio with CLAP-IPA Keyword Spotter…")
+            t0 = time.perf_counter()
+            run_id = str(uuid.uuid4())
+            events = kws_det.detect_media(
+                media_path=media.file_path,
+                media_id=media.id,
+                run_id=run_id,
+                languages=prof_cfg["languages"],
+                custom_terms=prof_cfg["custom_terms"],
+                cancel_event=cancel_event,
+            )
+            existing_sub_evs = [
+                e for e in db.list_events(media.id)
+                if e.category == "profanity" and e.source_model == SubtitleProfanityDetector.DETECTOR_ID
+            ]
+            if existing_sub_evs:
+                events = [
+                    ev for ev in events
+                    if not any(ev.start_s <= s.end_s + 0.5 and ev.end_s >= s.start_s - 0.5 for s in existing_sub_evs)
+                ]
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            run_rec = AnalysisRunRecord(
+                id=run_id,
+                media_id=media.id,
+                fingerprint=media.fingerprint,
+                detector_id=info.id,
+                model_version=info.model_version,
+                settings_hash=settings_hash,
+                settings=settings,
+                status="cancelled" if (cancel_event is not None and cancel_event.is_set()) else "completed",
                 cached=False,
                 event_count=len(events),
                 duration_ms=elapsed_ms,

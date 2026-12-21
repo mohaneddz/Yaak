@@ -150,11 +150,11 @@ class WhisperProfanityDetector:
     """
 
     DETECTOR_ID = "whisper_profanity"
-    MODEL_VERSION = "faster-whisper-v1.0"
+    MODEL_VERSION = "faster-whisper-v2.0"
 
     def __init__(
         self,
-        model_size: str = "tiny.en",
+        model_size: str = "base",
         device: str = "auto",
         compute_type: str = "int8",
         transcribe_fn: Callable[[Path], list[TranscribedSegment]] | None = None,
@@ -178,7 +178,7 @@ class WhisperProfanityDetector:
         available = self.is_available()
         return DetectorInfo(
             id=self.DETECTOR_ID,
-            name=f"Faster-Whisper ASR Profanity ({self.model_size})",
+            name="Spoken Profanity Detector (Multilingual EN/FR/AR/Darija)",
             modality="audio",
             model_version=f"{self.MODEL_VERSION}-{self.model_size}",
             license="MIT (SYSTRAN/faster-whisper + OpenAI Whisper)",
@@ -187,9 +187,8 @@ class WhisperProfanityDetector:
             raw_classes=["ASR_WORD_PROFANITY"],
             providers=[self._active_device if available else "unavailable"],
             notes=(
-                "Lazy-loaded lightweight speech-to-text profanity detector with word-level "
-                "timestamps, CPU int8 fallback, and explicit ASR vs. classification uncertainty "
-                "attribution. Model weights download only when first invoked."
+                "Multilingual spoken profanity detector with word-level timestamps, VAD filtering, "
+                "and open-vocabulary custom word matching across English, French, Arabic, and Algerian Darija."
             ),
         )
 
@@ -223,7 +222,9 @@ class WhisperProfanityDetector:
         raw_segments, _info = model.transcribe(
             str(wav_path),
             word_timestamps=True,
+            beam_size=1,
             vad_filter=True,
+            condition_on_previous_text=False,
         )
         segments: list[TranscribedSegment] = []
         for seg in raw_segments:
