@@ -15,6 +15,7 @@ TARGET_VOCAL_LABELS = {
     "Grunt",
     "Pant",
     "Gasp",
+    "Wail, moan",
     "Breathing",
     "Wheeze",
     "Snort",
@@ -25,7 +26,6 @@ CONFUSABLE_AUDIO_LABELS = {
     "Music",
     "Choir",
     "Crying, sobbing",
-    "Wail, moan",
     "Laughter",
     "Giggle",
     "Chuckle, chortle",
@@ -72,9 +72,9 @@ class NonVerbalAudioAdapter:
         window_s: float = 2.0,
         stride_s: float = 0.5,
         batch_size: int = 8,
-        score_threshold: float = 0.28,
-        confusable_weight: float = 0.65,
-        min_rms: float = 0.012,
+        score_threshold: float = 0.18,
+        confusable_weight: float = 0.55,
+        min_rms: float = 0.002,
     ) -> None:
         self.device_preference = device_preference
         self.window_s = window_s
@@ -247,7 +247,7 @@ class NonVerbalAudioAdapter:
         for ws in win_scores:
             has_vis_support = any(ws.start_s <= v.end_s + 1.0 and ws.end_s >= v.start_s - 1.0 for v in vis_sensitive)
             fused_score = ws.net_score + (0.12 if has_vis_support else 0.0)
-            if fused_score >= self.score_threshold and ws.target_prob >= 0.30:
+            if fused_score >= self.score_threshold and ws.target_prob >= 0.20:
                 active.append((ws, fused_score, has_vis_support))
 
         if not active:
