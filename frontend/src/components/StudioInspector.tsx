@@ -22,8 +22,10 @@ interface StudioInspectorProps {
   onClearSelection: () => void;
 }
 
-const VISUAL_QUICK_ACTIONS: PolicyAction[] = ["cover_region", "blur_region", "skip_interval"];
+const PERSON_VISUAL_ACTIONS: PolicyAction[] = ["blur_region", "cover_person", "skip_interval"];
+const SCENE_VISUAL_ACTIONS: PolicyAction[] = ["cover_frame", "obscure_frame", "skip_interval"];
 const DIALOGUE_QUICK_ACTIONS: PolicyAction[] = ["bleep_audio", "mute_audio", "replace_subtitle"];
+const NONVERBAL_AUDIO_ACTIONS: PolicyAction[] = ["mute_audio", "bleep_audio", "skip_interval"];
 
 export const StudioInspector: React.FC<StudioInspectorProps> = ({
   policy,
@@ -55,7 +57,13 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
               const meta = CATEGORY_META[cat];
               const isEnabled = rule.action !== "ignore";
               const choices =
-                meta?.kind === "dialogue" ? DIALOGUE_QUICK_ACTIONS : VISUAL_QUICK_ACTIONS;
+                cat === "inappropriate_audio"
+                  ? NONVERBAL_AUDIO_ACTIONS
+                  : meta?.kind === "dialogue"
+                    ? DIALOGUE_QUICK_ACTIONS
+                    : cat === "nudity_explicit" || cat === "nudity_partial" || cat === "revealing_clothing"
+                      ? PERSON_VISUAL_ACTIONS
+                      : SCENE_VISUAL_ACTIONS;
 
               return (
                 <div key={cat} className="rule-row" title={meta?.description}>

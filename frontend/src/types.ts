@@ -4,6 +4,8 @@ export type PolicyAction =
   | "ignore"
   | "blur_region"
   | "cover_region"
+  | "blur_person"
+  | "cover_person"
   | "obscure_frame"
   | "cover_frame"
   | "mute_audio"
@@ -14,7 +16,7 @@ export type PolicyAction =
 
 export type CapabilityStatus = "implemented" | "experimental" | "verification" | "planned";
 
-export type AnalysisMode = "fast" | "balanced" | "thorough" | "high_frequency" | "custom";
+export type AnalysisMode = "fast" | "balanced" | "thorough" | "high_frequency" | "every_frame" | "custom";
 
 export interface TimeInterval {
   start_s: number;
@@ -146,6 +148,7 @@ export interface EditManifest {
     action: PolicyAction;
     start_s: number;
     end_s: number;
+    regions?: TrackedBox[];
   }>;
   audio_ops: Array<{
     event_id: string;

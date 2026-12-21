@@ -218,33 +218,61 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     el.muted = muted || activeAudioOp !== null || muteForSafety;
   }, [volume, muted, activeAudioOp, isTransitioning, activeSkip, unscannedBehavior, inUnanalyzed, isStrictMode]);
 
-  // High-frequency (~60 Hz) rAF sync while playing so visual masks, audio mutes/bleeps, and skips
-  // engage within 1 frame (~16 ms) rather than waiting on HTML5's ~250 ms onTimeUpdate tick.
+  // Frame-accurate presentation-timestamp sync using requestVideoFrameCallback() when available
+  // (eliminates timer drift & overlay lag in WebView2/Chromium), with 60 Hz rAF fallback.
   useEffect(() => {
     if (!playing || isStrictMode) return;
+    const el = videoRef.current as (HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    }) | null;
+    if (!el) return;
+
+    let cancelled = false;
     let rafId = 0;
-    const tick = () => {
-      const el = videoRef.current;
-      if (el && !el.paused) {
-        const t = media.browser_compatible ? el.currentTime : streamOffsetS + el.currentTime;
-        const hit = manifest?.skip_intervals.find((sk) => t >= sk.start_s && t < sk.end_s - 0.04);
-        if (hit) {
-          const target = Math.min(media.duration_s, hit.end_s + 0.03);
-          setIsTransitioning(true);
-          if (media.browser_compatible) {
-            el.currentTime = target;
-          } else {
-            setStreamOffsetS(target);
-          }
-          onTimeUpdate(Number(target.toFixed(3)));
+    let rvfcId = 0;
+
+    const handleFrameTime = (rawMediaTime: number) => {
+      if (cancelled || el.paused) return;
+      const t = media.browser_compatible ? rawMediaTime : streamOffsetS + rawMediaTime;
+      const hit = manifest?.skip_intervals.find((sk) => t >= sk.start_s && t < sk.end_s - 0.04);
+      if (hit) {
+        const target = Math.min(media.duration_s, hit.end_s + 0.03);
+        setIsTransitioning(true);
+        if (media.browser_compatible) {
+          el.currentTime = target;
         } else {
-          onTimeUpdate(Number(Math.min(media.duration_s, t).toFixed(3)));
+          setStreamOffsetS(target);
         }
+        onTimeUpdate(Number(target.toFixed(3)));
+      } else {
+        onTimeUpdate(Number(Math.min(media.duration_s, t).toFixed(3)));
       }
-      rafId = window.requestAnimationFrame(tick);
+    };
+
+    if (typeof el.requestVideoFrameCallback === "function") {
+      const onFrame = (_now: number, meta: { mediaTime: number }) => {
+        handleFrameTime(meta.mediaTime);
+        if (!cancelled && el.requestVideoFrameCallback) {
+          rvfcId = el.requestVideoFrameCallback(onFrame);
+        }
+      };
+      rvfcId = el.requestVideoFrameCallback(onFrame);
+      return () => {
+        cancelled = true;
+        if (el.cancelVideoFrameCallback) el.cancelVideoFrameCallback(rvfcId);
+      };
+    }
+
+    const tick = () => {
+      handleFrameTime(el.currentTime);
+      if (!cancelled) rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [playing, media.browser_compatible, media.duration_s, streamOffsetS, manifest, onTimeUpdate, isStrictMode]);
 
   const handleVideoTimeUpdate = () => {
@@ -302,31 +330,60 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     !isStrictMode && (isTransitioning || fullFrameBlackout || activeSkip !== null || unscannedCover);
 
   const activeOverlayBoxes = activeVisualOps
-    .filter((op) => op.action === "blur_region" || op.action === "cover_region")
+    .filter(
+      (op) =>
+        op.action === "blur_region" ||
+        op.action === "cover_region" ||
+        op.action === "blur_person" ||
+        op.action === "cover_person",
+    )
     .map((op) => {
-      const ev = events.find((e) => e.id === op.event_id);
-      if (!ev || ev.tracked_regions.length === 0) {
+      // Use canonical manifest.regions (already holds whole-person geometry when blur_person/cover_person)
+      const boxes =
+        op.regions && op.regions.length > 0
+          ? op.regions
+          : events.find((e) => e.id === op.event_id)?.tracked_regions ?? [];
+      if (boxes.length === 0) {
         return {
           key: op.event_id,
-          opaque: op.action === "cover_region",
+          opaque: op.action === "cover_region" || op.action === "cover_person",
           left: 0,
           top: 0,
           width: 100,
           height: 100,
         };
       }
-      const box = ev.tracked_regions.reduce((best, cur) =>
-        Math.abs(cur.timestamp_s - currentTimeS) < Math.abs(best.timestamp_s - currentTimeS)
-          ? cur
-          : best,
-      );
+      // Smooth linear interpolation between adjacent TrackedBoxes (eliminates box jumping/flicker)
+      let x = boxes[0].x;
+      let y = boxes[0].y;
+      let w = boxes[0].w;
+      let h = boxes[0].h;
+      if (currentTimeS <= boxes[0].timestamp_s) {
+        ({ x, y, w, h } = boxes[0]);
+      } else if (currentTimeS >= boxes[boxes.length - 1].timestamp_s) {
+        ({ x, y, w, h } = boxes[boxes.length - 1]);
+      } else {
+        for (let i = 0; i < boxes.length - 1; i++) {
+          const a = boxes[i];
+          const b = boxes[i + 1];
+          if (currentTimeS >= a.timestamp_s && currentTimeS <= b.timestamp_s) {
+            const dt = b.timestamp_s - a.timestamp_s;
+            const alpha = dt > 1e-4 ? (currentTimeS - a.timestamp_s) / dt : 0;
+            x = a.x + (b.x - a.x) * alpha;
+            y = a.y + (b.y - a.y) * alpha;
+            w = a.w + (b.w - a.w) * alpha;
+            h = a.h + (b.h - a.h) * alpha;
+            break;
+          }
+        }
+      }
       return {
         key: op.event_id,
-        opaque: op.action === "cover_region",
-        left: (box.x / Math.max(1, media.width)) * 100,
-        top: (box.y / Math.max(1, media.height)) * 100,
-        width: (box.w / Math.max(1, media.width)) * 100,
-        height: (box.h / Math.max(1, media.height)) * 100,
+        opaque: op.action === "cover_region" || op.action === "cover_person",
+        left: (x / Math.max(1, media.width)) * 100,
+        top: (y / Math.max(1, media.height)) * 100,
+        width: (w / Math.max(1, media.width)) * 100,
+        height: (h / Math.max(1, media.height)) * 100,
       };
     });
 

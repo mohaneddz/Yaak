@@ -25,6 +25,8 @@ const MODE_DESCRIPTIONS: Record<AnalysisMode, string> = {
     "Recommended default — 2 fps full decode (zero skipped B-frames) + 6 fps edge refinement. Minimal extra cost on HEVC with NVDEC.",
   high_frequency:
     "4 fps full decode (250 ms grid) + 8 fps refinement. Catches 250–400 ms flashes across all phase offsets (~2× compute cost).",
+  every_frame:
+    "Screens every single decoded video frame without temporal sampling gaps. Highest thoroughness (~3–4× realtime on 1080p).",
   custom: "Manual sample rate override with full decode.",
 };
 
@@ -33,6 +35,7 @@ const MODE_LABELS: Record<AnalysisMode, string> = {
   balanced: "Balanced",
   thorough: "Thorough (Recommended)",
   high_frequency: "High-Freq (4 fps)",
+  every_frame: "Every Frame",
   custom: "Custom",
 };
 
@@ -241,14 +244,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h2>
 
             <div className="segmented" role="group" aria-label="Analysis mode">
-              {(["fast", "balanced", "thorough", "high_frequency"] as AnalysisMode[]).map((m) => (
+              {(["fast", "balanced", "thorough", "high_frequency", "every_frame"] as AnalysisMode[]).map((m) => (
                 <button
                   key={m}
                   className={settings.analysisMode === m ? "active" : ""}
                   onClick={() =>
                     onChangeSettings({
                       analysisMode: m,
-                      sampleFps: m === "fast" ? 1 : m === "high_frequency" ? 4 : 2,
+                      sampleFps: m === "fast" ? 1 : m === "high_frequency" ? 4 : m === "every_frame" ? 30 : 2,
                     })
                   }
                 >

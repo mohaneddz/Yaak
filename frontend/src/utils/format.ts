@@ -47,28 +47,46 @@ export const CATEGORY_META: Record<
   intimacy: {
     label: "Intimacy",
     kind: "visual",
-    description: "Non-explicit romantic intimacy & cuddling (OpenCLIP ViT-B/32).",
+    description: "Non-explicit romantic intimacy & cuddling.",
+  },
+  sexual_activity: {
+    label: "Sexual Activity",
+    kind: "visual",
+    description: "Continuous explicit or bedroom sexual scenes (shot-aware temporal classifier).",
+  },
+  suggestive_scene: {
+    label: "Suggestive Scenes",
+    kind: "visual",
+    description: "Sensual or suggestive scenes with temporal hysteresis.",
+    experimental: true,
   },
   revealing_clothing: {
     label: "Revealing Clothing",
     kind: "visual",
-    description: "Swimwear, lingerie, and revealing outfits (NudeNet + OpenCLIP).",
+    description: "Swimwear, lingerie, and revealing outfits.",
     experimental: true,
   },
   profanity: {
     label: "Profanity",
     kind: "dialogue",
-    description: "English, French & Arabic profanity in subtitles or Faster-Whisper speech recognition.",
+    description: "English, French, Arabic & Algerian Darija profanity in speech or subtitles.",
+  },
+  inappropriate_audio: {
+    label: "Non-Verbal Audio",
+    kind: "dialogue",
+    description: "Inappropriate non-verbal vocalizations (groaning, panting) separated from singing, crying, and sports.",
   },
 };
 
 export const VISIBLE_CATEGORIES: string[] = [
   "nudity_explicit",
   "nudity_partial",
-  "kissing",
-  "intimacy",
   "revealing_clothing",
+  "kissing",
+  "sexual_activity",
+  "suggestive_scene",
   "profanity",
+  "inappropriate_audio",
 ];
 
 export const PLANNED_CATEGORIES: Array<{ id: string; label: string; note: string }> = [];
@@ -77,6 +95,8 @@ export const ACTION_LABELS: Record<PolicyAction, string> = {
   ignore: "Allow",
   blur_region: "Blur",
   cover_region: "Cover",
+  blur_person: "Blur person",
+  cover_person: "Person",
   obscure_frame: "Blur frame",
   cover_frame: "Blackout",
   mute_audio: "Mute",

@@ -5,8 +5,10 @@ import { ACTION_LABELS, CATEGORY_META, VISIBLE_CATEGORIES, humanCategory } from 
 
 const ALL_ACTIONS: PolicyAction[] = [
   "ignore",
-  "cover_region",
   "blur_region",
+  "cover_region",
+  "blur_person",
+  "cover_person",
   "obscure_frame",
   "cover_frame",
   "mute_audio",
