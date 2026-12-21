@@ -28,3 +28,10 @@
 - Integrated dev-calibrated binary contrastive swimwear gate into `ClipContextAdapter` (`0.75 → 1.00` blind held-out F1, zero extra VRAM); rejected dedicated torso head (`0/2` dev recall); set `intimacy` default policy to `IGNORE` (experimental, disabled by default).
 - Audited all 6 `v0.5.0` exports (documenting 3 empty-manifest exports from the earlier benchmark script) and verified `9/9` freshly rendered all-action exports.
 - Automated regression suite expanded to `14/14` passing tests (`19.78 s`).
+
+
+## v0.6.0 — Instant App Startup, UI Cleanup, and Multilingual Profanity KWS Upgrade (2026-12-21)
+- **Instant Desktop Startup:** Moved Tauri's `spawn_local_backend()` off `.setup()` onto a background thread (`src-tauri/src/lib.rs`) with graceful frontend health-retry polling (`App.tsx`) so the desktop window opens immediately.
+- **Multilingual Profanity KWS Tournament:** Implemented `CLAP-IPA Tiny/Base` (`backend/veil/detectors/clap_ipa_kws.py`, 64 MB, `1,723.9× RT` across 128-min movie, O(1) 5,000-keyword scaling), upgraded `profanity_lexicon.py` with English, French, MSA Arabic, Algerian Darija (DziriOFN-informed + Arabizi), IPA pronunciation variants, confusable-word suppression, and zero-retrain G2P.
+- **Honest Winner Selection:** Promoted **Multilingual Faster-Whisper `base` INT8 + Multilingual Phonetic Lexicon** (`0.917` held-out F1 vs `0.588` `tiny.en`, `0` FPs on confusable minimal pairs) as default spoken profanity detector with subtitle/acoustic deduplication; kept `clap_ipa_kws` as opt-in experimental adapter.
+- **Settings UI:** Added `Algerian Darija` toggle alongside `English`, `French`, and `Arabic (MSA)` with custom word support.

@@ -127,3 +127,27 @@ Full report & artifacts: `D:\Downloads\VEIL\09_Independent_Validation\07_Reports
 - **Fail-closed:** Unprepared `/filtered-stream` returns HTTP `423 Locked`; policy edits invalidate cache hash.
 - **Cache growth:** `30.94 MB` for 4 segments (~`3.87 GB` estimated for full 2.1h film); sustained CPU `38.5%`, RAM `27.7 MB`.
 - **All-action verification:** `9/9` supported censorship actions freshly exported & verified (`04_All_Action_Exports/`); `14/14` pytest regression tests pass in `19.78 s`.
+
+
+---
+
+## Multilingual Spoken Profanity KWS Tournament (`v0.6.0`, 2026-12-21)
+
+Full deliverables, raw CSV/JSON, playable before/after examples, and interactive HTML dashboard:
+`D:\Downloads\Tests\VEIL\Profanity_KWS\08_Reports\kws_benchmark_dashboard.html`
+
+### Held-Out Test Split Comparison (EN, FR, MSA Arabic, Algerian Darija, Unseen Custom Keyword, Confusable Controls)
+| Candidate | Precision | Recall | **F1** | FP/Hr | Temp Cov | Speed (RTF) | Size |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Faster-Whisper Base Multilingual (INT8, VAD + Phonetic Lexicon)** | 0.917 | **0.917** | **0.917** | 23.5 | **81.8%** | 8.6× | 142 MB |
+| **Faster-Whisper Tiny Multilingual (INT8, VAD + Phonetic Lexicon)** | **1.000** | 0.667 | **0.800** | **0.0** | 39.8% | **26.1×** (119.9× movie) | 75 MB |
+| **Faster-Whisper Tiny EN (Previous Baseline)** | 1.000 | 0.417 | 0.588 | 0.0 | 18.2% | 12.2× | 75 MB |
+| **CLAP-IPA Base (GPU FP16)** | 0.385 | 0.417 | 0.400 | 187.7 | 11.0% | 239.2× | 172 MB |
+| **CLAP-IPA Tiny (GPU FP16)** | 0.207 | 0.462 | 0.286 | 539.8 | 9.3% | **260.6×** (**1,723.9×** movie) | 64 MB |
+| **CLAP-IPA Tiny (CPU FP32)** | 0.207 | 0.462 | 0.286 | 539.8 | 9.3% | 95.9× | 64 MB |
+| **Allosaurus IPA (CPU)** | 0.000 | 0.000 | 0.000 | 0.0 | 0.0% | 19.1× | 49 MB |
+| **WakePhoneHuBERT INT8** | — | — | — | — | — | N/A (head-only ONNX) | 1.02 MB |
+
+- **CLAP-IPA Tiny Keyword Scaling (30 s audio, GPU FP16):** `10` kw (`21.9 ms`, `1,140× RT`), `100` kw (`31.1 ms`), `500` kw (`23.3 ms`), `1,000` kw (`16.5 ms`), `5,000` kw (`30.4 ms`, `822× RT`, bank precompute `428.9 ms`).
+- **Complete 128.2-Minute Movie (`The.Uprising.2026...mkv`):** FFmpeg 16 kHz decode `11.02 s`; CLAP-IPA Tiny FP16 scanned the full 2.1h film in **`4.46 s` (`1,723.9× RT`, `312.4 MB` peak VRAM)**; Faster-Whisper Tiny Multilingual INT8 ran at **`119.9× RT`** (~`64.2 s` full movie).
+- **Production Decision:** Upgraded Veil's default spoken profanity detector from English-only `tiny.en` (`0.588 F1`) to **Multilingual `base` INT8 + EN/FR/MSA/Algerian Darija Phonetic Lexicon (`0.917 F1`)** with subtitle/acoustic deduplication; kept **CLAP-IPA Tiny (`clap_ipa_kws`)** as an opt-in experimental ultra-fast KWS adapter since standalone phonetic similarity did not meet the false-positive target.

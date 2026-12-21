@@ -90,3 +90,11 @@ Independent React 19 + TypeScript + Vite SPA communicating with `http://127.0.0.
 
 ### 3. Desktop Packaging (Planned Phase)
 Tauri 2 (`src-tauri/`) will bundle the built React static assets and spawn/supervise the local Python FastAPI sidecar on an ephemeral loopback port with a per-session auth token.
+
+
+---
+
+## Multilingual Spoken Profanity & Open-Vocabulary KWS Architecture (v0.6.0)
+- **Lexicon & Phonetic G2P (`backend/veil/detectors/profanity_lexicon.py`):** Supports English, French, Modern Standard Arabic, Algerian Darija (Arabic script & Arabizi), curated IPA pronunciation variants, rule-based zero-retrain G2P for custom words, and contrastive confusable-word lists.
+- **Default Spoken Profanity Engine (`whisper_profanity`):** Multilingual Faster-Whisper `base` (INT8, VAD-filtered, word-level timestamps) paired with the multilingual lexicon and automatic subtitle/acoustic event reconciliation in `backend/veil/processing/runner.py`.
+- **Optional Ultra-Fast Open-Vocabulary KWS (`clap_ipa_kws`):** Local `anyspeech/clap-ipa-tiny-speech` + `anyspeech/clap-ipa-tiny-phone` (~64 MB) with cached phonetic keyword banks, shared 50 Hz acoustic feature extraction, multi-scale sliding-window pooling, confusable suppression, and cross-chunk NMS.
