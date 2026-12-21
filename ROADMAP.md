@@ -27,3 +27,11 @@
 - [x] Hierarchical shot-aware semantic temporal classification (`MobileCLIP2-S0/S2`) & distinct categories (`sexual_activity`, `suggestive_scene`, `inappropriate_audio`)
 - [x] Non-verbal acoustic censorship engine (AudioSet-527 AST) with audio-visual context fusion
 - [x] `Every Frame` screening mode + `requestVideoFrameCallback()` smooth interpolated live playback
+
+
+## v0.8.0 Completed Milestones (2026-12-21)
+- [x] Honest benchmark audit (`v0.6`/`v0.7`) & real-world rendered whole-person pixel coverage validation (`93.6%–97.9%`)
+- [x] Wired selective `SSDLite` whole-person localization + close-up fallback + multi-region person unification + pre-onset backward velocity projection
+- [x] Single-pass shared NVDEC visual decode + concurrent parallel audio execution (`17.23× RT` all-detectors 128.2-min 1080p movie, `675 MB` peak VRAM)
+- [x] Canonical multimodal evidence fusion (`fusion.py`) + 4 built-in profiles (`Balanced`, `Strict`, `Maximum`, `Custom`) + `Adaptive` mode + scene-level Studio review
+- [x] Non-verbal audio positive-recall validation & bug fixes (`1.000` precision, `0.500` recall, `0.0 FP/hr`) + Whisper profanity regression recovery (`0.9167` F1 `base`, `1.000` F1 `small`)

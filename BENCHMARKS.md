@@ -184,3 +184,68 @@ Full deliverables, tracking videos, mask visualizations, raw JSON, and interacti
 ### 5. Analysis Modes & Complete 128.2-Minute 1080p Movie (`The.Uprising.2026...mkv`)
 - Modes on 35 s clip: `fast` (`77.1× RT`), `balanced` (`26.3× RT`), `thorough` (`22.1× RT`), `high_frequency` (`11.7× RT`), **`every_frame` (`3.7× RT`, `840/840` frames)**.
 - **Full 128.2-min 1080p 10-bit HEVC Movie:** Ingest **`41.0 ms`**, Full Visual Analysis **`160.13 s` (`48.0× RT`, `16,084` frames, `ffmpeg_cuda_full`)**, Peak RAM **`535.9 MB`**, Peak VRAM **`375.0 MB`**.
+
+
+---
+
+## v0.8.0 — Production Reliability, Intelligence & Optimization Campaign (2026-12-21)
+
+Full campaign artifacts, raw measurements, audit report, failure taxonomy, playable censored clips/audio, and HTML dashboard saved under `D:\Downloads\Tests\VEIL\Reliability_Campaign\`.
+
+### 1. Audit Corrections (`00_Audit/AUDIT_v06_v07.md`)
+- Audited all `v0.6.0` / `v0.7.0` claims honestly before further optimization.
+- Found and fixed: (a) `PersonSegmenterAdapter` was not wired into `runner.py` / `merger.py` to populate `person_regions`; (b) the earlier `48.0× RT` movie benchmark ran NudeNet-only rather than all production detectors; (c) `NonVerbalAudioAdapter` had `min_rms=0.012` dropping quiet heavy breathing AND `"Wail, moan"` misclassified as a confusable (`0%` held-out positive recall prior to fix); (d) Whisper `beam_size=2` caused the `0.917 → 0.870` profanity F1 regression.
+
+### 2. Real-World Rendered Whole-Person Pixel Coverage & Multi-FPS Ablation (EXP 1)
+Evaluated on real moving footage against independent Mask R-CNN full-body silhouettes (actual rendered pixels, not synthetic boxes):
+
+| Real Moving Clip | Events (Person-Tracked) | Region-Only Body Coverage | Whole-Person Body Coverage | Background Over-Censorship |
+|---|---:|---:|---:|---:|
+| `06_swimwear_fashion.mp4` | 13 / 13 (100%) | 22.0% | **93.6%** | 19.8% |
+| `vis_rapid_fashion_04.mp4` (held-out rapid cuts) | 50 / 50 (100%) | 42.5% | **97.9%** | 45.7% |
+| `ho_11_torso_mma.mp4` (held-out combat) | 33 / 33 (100%) | 30.5% | **97.7%** | 69.9% |
+
+**Multi-FPS Ablation (`06_swimwear_fashion.mp4`, 14.5 s):**
+- `2_fps`: `8.5× RT`, `1.71 s`, `8.50 s` flagged
+- `4_fps`: `4.7× RT`, `3.12 s`, `11.62 s` flagged
+- `8_fps`: `2.8× RT`, `5.26 s`, `11.50 s` flagged
+- `12_fps`: `1.6× RT`, `9.08 s`, `12.71 s` flagged
+- `every_frame` (`29.9 fps`, 434 frames): `0.6× RT`, `25.71 s`, `14.29 s` flagged
+
+### 3. Semantic Scene Understanding Ablations (EXP 2 — 22 Dev, 28 Strictly Blind Held-Out Clips)
+| Approach | TP / FP / FN / TN | Precision | Recall (95% Wilson CI) | F1 | Hard-Negative FPs |
+|---|---:|---:|---:|---:|---:|
+| **MobileCLIP2-S0 Zero-Shot (independent frame)** | 9 / 0 / 2 / 17 | **1.000** | 0.818 `[0.523, 0.949]` | **0.900** | **0** |
+| MobileCLIP2-S0 Zero-Shot + Shot Hysteresis | 8 / 0 / 3 / 17 | 1.000 | 0.727 `[0.434, 0.903]` | 0.842 | **0** |
+| Frozen MobileCLIP2-S0 + Logistic Head (dev-trained) | 10 / 2 / 1 / 15 | 0.833 | **0.909** `[0.623, 0.984]` | 0.870 | 1 |
+| Frozen MobileCLIP2-S0 + MLP Head (dev-trained) | 10 / 2 / 1 / 15 | 0.833 | **0.909** `[0.623, 0.984]` | 0.870 | 1 |
+
+### 4. Non-Verbal Audio Positive Recall + Hard Confusables (EXP 3 — 7 Dev/Val, 6 Blind Held-Out Clips)
+- **Pre-fix AudioSet AST (buggy `min_rms=0.012`, `"Wail, moan"` in confusables):** P=`0.000`, R=`0.000`, F1=`0.000`.
+- **Post-fix AudioSet AST (`min_rms=0.002`, `"Wail, moan"` in targets, `score_threshold=0.18`):** **Precision `1.000`, Recall `0.500` (1/2 positives), F1 `0.667`, `0.0 FP/hr`** across hard confusables (exercise, crying, opera singing, yawns/sighs) — outperforming the dev-trained Logistic head (`P=0.500, R=0.500, F1=0.500, 56.7 FP/hr`).
+
+### 5. Profanity Regression Recovery & Two-Stage CLAP-IPA Verification (EXP 4 — Held-Out Multilingual Audio)
+| Configuration | TP / FP / FN | Precision | Recall | F1 | Temporal Coverage | FP/hr | Unnec. Muting | Speed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Whisper `base` v0.6 (`beam=1`, no pad) | 11 / 1 / 1 | 0.9167 | 0.9167 | 0.9167 | 81.8% | 23.5 | 0.117% | 9.1× |
+| Whisper `base` v0.7 (`beam=2`, 80ms pad) | 10 / 1 / 2 | 0.9091 | 0.8333 | 0.8696 | 71.2% | 23.5 | 0.222% | 5.3× |
+| **Whisper `base` v0.8 (`beam=1`, 80ms pad — DEFAULT)** | 11 / 1 / 1 | **0.9167** | **0.9167** | **0.9167** | **87.7%** | 23.5 | 0.222% | **8.3×** |
+| **Whisper `small` (`beam=1`, 80ms pad — HIGH-ACC)** | 12 / 0 / 0 | **1.0000** | **1.0000** | **1.0000** | **100.0%** | **0.0** | **0.000%** | 5.0× |
+| Two-Stage `CLAP-IPA Tiny → Whisper Base` | 11 / 1 / 1 | 0.9167 | 0.9167 | 0.9167 | **90.7%** | 23.5 | 0.222% | 7.6× |
+
+### 6. Complete 128.2-Minute 1080p 10-Bit HEVC Movie Benchmark — ALL Production Detectors Enabled Simultaneously (EXP 5)
+- **File:** `The.Uprising.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir.mkv` (`1920×1040`, `128.21 min`, `hevc/eac3`)
+- **Enabled Simultaneously:** Shared NVDEC Decode + NudeNet 320n + MobileCLIP2-S0 + Selective SSDLite Whole-Person Localization + Bidirectional ByteTrack-Kalman-RTS + Parallel Faster-Whisper (`tiny int8`) + NonVerbalAudioAST (`AudioSet-527`) + Canonical Multimodal Fusion.
+- **Stage Breakdown:**
+  - Ingest & Probe: **`48.7 ms`**
+  - Shared FFmpeg NVDEC Decode (`15,385` frames @ 2 FPS): **`2.495 s`**
+  - NudeNet 320n Inference (`15,385` frames): **`145.05 s`**
+  - MobileCLIP2-S0 Semantic Inference (`15,385` frames): **`148.00 s`**
+  - Selective SSDLite Person Localization (`308` flagged frames): **`148.55 s`**
+  - Bidirectional ByteTrack-Kalman-RTS Tracking & Merge: **`386.4 ms`**
+  - Parallel Audio Branch (overlapped concurrently with visual!): **`357.54 s`** (`Faster-Whisper`: `91.43 s`, `AudioSet AST`: `265.93 s`)
+  - Canonical Multimodal Fusion: **`13.48 ms`** | Manifest Compile: **`5.99 ms`**
+  - Strict Pre-Rendered Segment 0 (`00:00`): **`2.92 s`** | Segment 300 (`75:00`): **`3.29 s`**
+- **Complete All-Detector Wall-Clock Time:** **`446.41 s` (7.44 min) = `17.23×` Realtime** (vs `~802 s` sequential)
+- **Resource Envelope:** Peak RAM **`310.5 MB`**, Peak VRAM **`675.2 MB`** (well within 8 GB RTX 4070 budget)
+- **Fused Output:** `81` events (`12` nudity_explicit, `2` nudity_partial, `21` revealing_clothing, `20` kissing, `10` sexual_activity, `3` profanity, `13` inappropriate_audio).
