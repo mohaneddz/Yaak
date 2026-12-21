@@ -79,8 +79,15 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         allow_origins=ALLOWED_ORIGINS,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Veil-Token"],
+        allow_headers=["Content-Type", "X-Veil-Token", "Access-Control-Request-Private-Network"],
     )
+
+    @app.middleware("http")
+    async def add_pna_header(request: Request, call_next):
+        response = await call_next(request)
+        if request.headers.get("access-control-request-private-network") == "true" or request.headers.get("origin", "").endswith("tauri.localhost"):
+            response.headers["Access-Control-Allow-Private-Network"] = "true"
+        return response
 
     def _check_token(x_veil_token: str | None) -> None:
         if required_token and x_veil_token != required_token:

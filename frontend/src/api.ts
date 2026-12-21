@@ -19,7 +19,11 @@ function getApiOrigin(): string {
   if (typeof window !== "undefined") {
     const injected = (window as unknown as { __VEIL_API_ORIGIN__?: string }).__VEIL_API_ORIGIN__;
     if (injected) return injected;
-    if (window.location.protocol === "tauri:" || window.location.hostname === "tauri.localhost") {
+    if (
+      window.location.protocol === "tauri:" ||
+      window.location.hostname === "tauri.localhost" ||
+      window.location.hostname.endsWith(".tauri.localhost")
+    ) {
       return "http://127.0.0.1:8765";
     }
   }
@@ -74,11 +78,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ event_ids, review_status }),
     }),
-  pickLocalFile: (kind: "video" | "subtitle") =>
-    apiFetch<{ path: string | null; cancelled: boolean }>(
+  pickLocalFile: async (kind: "video" | "subtitle"): Promise<{ path: string | null; cancelled: boolean }> => {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: kind === "video" ? "Select Video File" : "Select Subtitle File",
+        filters:
+          kind === "video"
+            ? [{ name: "Video files", extensions: ["mp4", "mkv", "mov", "webm", "avi", "m4v"] }]
+            : [{ name: "Subtitle files", extensions: ["srt", "vtt", "ass", "ssa"] }],
+      });
+      const chosen = typeof selected === "string" ? selected : Array.isArray(selected) ? selected[0] ?? null : null;
+      return { path: chosen, cancelled: !chosen };
+    }
+    return apiFetch<{ path: string | null; cancelled: boolean }>(
       `/api/system/pick-file?kind=${encodeURIComponent(kind)}`,
       { method: "POST" },
-    ),
+    );
+  },
   listDetectors: () => apiFetch<{ detectors: DetectorInfo[] }>("/api/detectors"),
   listMedia: () => apiFetch<MediaItem[]>("/api/media"),
   ingestMedia: (file_path: string, subtitle_path?: string) =>

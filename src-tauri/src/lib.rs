@@ -136,6 +136,7 @@ fn spawn_local_backend() -> (u16, Option<Child>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let (port, child) = spawn_local_backend();
             app.manage(BackendProcess(Mutex::new(child)));
