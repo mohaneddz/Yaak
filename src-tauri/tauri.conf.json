@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Veil",
-  "version": "0.5.1",
-  "identifier": "com.veil.desktop",
+  "productName": "Yaak",
+  "version": "1.0.0",
+  "identifier": "com.yaak.desktop",
   "build": {
     "beforeDevCommand": "pnpm --dir ../frontend dev",
     "devUrl": "http://127.0.0.1:5173",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "veil.",
+        "title": "yaak.",
         "width": 1440,
         "height": 900,
         "minWidth": 1024,
@@ -28,12 +28,22 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "resources": {
+      "../backend/veil": "backend/veil",
+      "../backend/pyproject.toml": "backend/pyproject.toml"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
   }
 }
