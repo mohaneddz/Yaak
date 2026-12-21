@@ -5,9 +5,15 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel
+
+
+class BatchDeleteMediaRequest(BaseModel):
+    media_ids: list[str]
 
 from veil import __version__
 from veil.config import API_HOST, API_PORT, ensure_dirs
@@ -262,6 +268,55 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     def list_media(x_veil_token: str | None = Header(default=None)) -> list[MediaItem]:
         _check_token(x_veil_token)
         return database.list_media()
+
+    @app.delete("/api/media/{media_id}")
+    def delete_media_item(
+        media_id: str,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        ok = database.delete_media(media_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        return {"deleted": True, "media_id": media_id}
+
+    @app.post("/api/media/batch-delete")
+    def batch_delete_media(
+        payload: BatchDeleteMediaRequest,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        ids = [str(x) for x in payload.media_ids if x]
+        count = database.delete_media_batch(ids)
+        return {"deleted_count": count}
+
+    @app.post("/api/media/clear-all")
+    def clear_all_media_items(
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        count = database.clear_all_media()
+        return {"deleted_count": count}
+
+    @app.post("/api/media/prune-missing")
+    def prune_missing_media(
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        missing_ids = [m.id for m in database.list_media() if not Path(m.file_path).exists()]
+        count = database.delete_media_batch(missing_ids)
+        return {"deleted_count": count, "pruned_ids": missing_ids}
+
+    @app.delete("/api/events/{event_id}")
+    def delete_single_event(
+        event_id: str,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        ok = database.delete_event(event_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Event not found")
+        return {"deleted": True, "event_id": event_id}
 
     @app.get("/api/media/{media_id}", response_model=MediaItem)
     def get_media(media_id: str, x_veil_token: str | None = Header(default=None)) -> MediaItem:

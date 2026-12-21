@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ReviewStatus(str, Enum):
@@ -24,6 +24,51 @@ class PolicyAction(str, Enum):
     REPLACE_SUBTITLE = "replace_subtitle"
     SKIP_INTERVAL = "skip_interval"
     MANUAL_REVIEW = "manual_review"
+
+
+class VisualTarget(str, Enum):
+    NONE = "none"
+    SENSITIVE_REGIONS = "sensitive_regions"
+    ENTIRE_BODY = "entire_body"
+    ENTIRE_PERSON = "entire_person"
+    ENTIRE_FRAME = "entire_frame"
+
+
+class VisualMethod(str, Enum):
+    NONE = "none"
+    BLUR = "blur"
+    OPAQUE_HIDE = "opaque_hide"
+    PIXELATE = "pixelate"
+    BLACKOUT = "blackout"
+    SKIP_INTERVAL = "skip_interval"
+
+
+class AudioAction(str, Enum):
+    ORIGINAL = "original"
+    MUTE = "mute"
+    BLEEP = "bleep"
+
+
+class SubtitleAction(str, Enum):
+    ORIGINAL = "original"
+    REDACT = "redact"
+    REPLACE = "replace"
+
+
+_LEGACY_TO_DECOUPLED: dict[PolicyAction, tuple[VisualTarget, VisualMethod, AudioAction, SubtitleAction]] = {
+    PolicyAction.IGNORE: (VisualTarget.NONE, VisualMethod.NONE, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.MANUAL_REVIEW: (VisualTarget.NONE, VisualMethod.NONE, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.BLUR_REGION: (VisualTarget.SENSITIVE_REGIONS, VisualMethod.BLUR, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.COVER_REGION: (VisualTarget.SENSITIVE_REGIONS, VisualMethod.OPAQUE_HIDE, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.BLUR_PERSON: (VisualTarget.ENTIRE_PERSON, VisualMethod.BLUR, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.COVER_PERSON: (VisualTarget.ENTIRE_PERSON, VisualMethod.OPAQUE_HIDE, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.OBSCURE_FRAME: (VisualTarget.ENTIRE_FRAME, VisualMethod.BLUR, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.COVER_FRAME: (VisualTarget.ENTIRE_FRAME, VisualMethod.BLACKOUT, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.SKIP_INTERVAL: (VisualTarget.ENTIRE_FRAME, VisualMethod.SKIP_INTERVAL, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+    PolicyAction.MUTE_AUDIO: (VisualTarget.NONE, VisualMethod.NONE, AudioAction.MUTE, SubtitleAction.ORIGINAL),
+    PolicyAction.BLEEP_AUDIO: (VisualTarget.NONE, VisualMethod.NONE, AudioAction.BLEEP, SubtitleAction.ORIGINAL),
+    PolicyAction.REPLACE_SUBTITLE: (VisualTarget.NONE, VisualMethod.NONE, AudioAction.ORIGINAL, SubtitleAction.REPLACE),
+}
 
 
 class CapabilityStatus(str, Enum):
@@ -164,8 +209,13 @@ class AnalysisRequest(BaseModel):
 
 class PolicyRule(BaseModel):
     category: str
+    enabled: bool | None = None
     action: PolicyAction = PolicyAction.MANUAL_REVIEW
     uncertain_action: PolicyAction = PolicyAction.MANUAL_REVIEW
+    visual_target: VisualTarget | None = None
+    visual_method: VisualMethod | None = None
+    audio_action: AudioAction | None = None
+    subtitle_action: SubtitleAction | None = None
     min_confidence: float = Field(default=0.4, ge=0.0, le=1.0)
     padding_s: float = Field(default=0.15, ge=0.0, le=5.0)
     region_margin_pct: float = Field(default=0.12, ge=0.0, le=1.0)
@@ -175,6 +225,71 @@ class PolicyRule(BaseModel):
     bleep_freq_hz: int = Field(default=1000, ge=200, le=4000)
     replacement_text: str = "[REDACTED]"
     include_pending: bool = True
+
+    @model_validator(mode="after")
+    def _sync_legacy_and_decoupled(self) -> "PolicyRule":
+        decoupled_provided = any(
+            v is not None
+            for v in (self.visual_target, self.visual_method, self.audio_action, self.subtitle_action)
+        )
+        if not decoupled_provided:
+            vt, vm, aa, sa = _LEGACY_TO_DECOUPLED.get(
+                self.action,
+                (VisualTarget.NONE, VisualMethod.NONE, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+            )
+            self.visual_target = vt
+            self.visual_method = vm
+            self.audio_action = aa
+            self.subtitle_action = sa
+            if self.enabled is None:
+                self.enabled = self.action != PolicyAction.IGNORE
+        else:
+            if self.visual_target is None:
+                self.visual_target = VisualTarget.NONE
+            if self.visual_method is None:
+                self.visual_method = VisualMethod.NONE
+            if self.audio_action is None:
+                self.audio_action = AudioAction.ORIGINAL
+            if self.subtitle_action is None:
+                self.subtitle_action = SubtitleAction.ORIGINAL
+            if self.enabled is None:
+                self.enabled = not (
+                    self.visual_method == VisualMethod.NONE
+                    and self.audio_action == AudioAction.ORIGINAL
+                    and self.subtitle_action == SubtitleAction.ORIGINAL
+                )
+            # Keep legacy `action` synchronized for backwards-compatible clients
+            if not self.enabled:
+                self.action = PolicyAction.IGNORE
+            elif self.visual_method == VisualMethod.SKIP_INTERVAL:
+                self.action = PolicyAction.SKIP_INTERVAL
+            elif self.visual_target == VisualTarget.ENTIRE_FRAME and self.visual_method != VisualMethod.NONE:
+                self.action = (
+                    PolicyAction.OBSCURE_FRAME
+                    if self.visual_method in (VisualMethod.BLUR, VisualMethod.PIXELATE)
+                    else PolicyAction.COVER_FRAME
+                )
+            elif self.visual_target in (VisualTarget.ENTIRE_PERSON, VisualTarget.ENTIRE_BODY) and self.visual_method != VisualMethod.NONE:
+                self.action = (
+                    PolicyAction.BLUR_PERSON
+                    if self.visual_method in (VisualMethod.BLUR, VisualMethod.PIXELATE)
+                    else PolicyAction.COVER_PERSON
+                )
+            elif self.visual_target == VisualTarget.SENSITIVE_REGIONS and self.visual_method != VisualMethod.NONE:
+                self.action = (
+                    PolicyAction.BLUR_REGION
+                    if self.visual_method in (VisualMethod.BLUR, VisualMethod.PIXELATE)
+                    else PolicyAction.COVER_REGION
+                )
+            elif self.audio_action == AudioAction.BLEEP:
+                self.action = PolicyAction.BLEEP_AUDIO
+            elif self.audio_action == AudioAction.MUTE:
+                self.action = PolicyAction.MUTE_AUDIO
+            elif self.subtitle_action != SubtitleAction.ORIGINAL:
+                self.action = PolicyAction.REPLACE_SUBTITLE
+            elif self.action != PolicyAction.MANUAL_REVIEW:
+                self.action = PolicyAction.IGNORE
+        return self
 
 
 class PolicyRecord(BaseModel):
@@ -192,7 +307,9 @@ class PolicyUpdateRequest(BaseModel):
 class VisualOperation(BaseModel):
     event_id: str
     category: str
-    action: PolicyAction  # blur_region | cover_region | obscure_frame | cover_frame
+    action: PolicyAction  # legacy compatibility
+    target: VisualTarget | None = None
+    method: VisualMethod | None = None
     start_s: float
     end_s: float
     blur_strength: int = 25
@@ -200,6 +317,18 @@ class VisualOperation(BaseModel):
     region_margin_pct: float = 0.0
     region_margin_px: int = 0
     regions: list[TrackedBox] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _fill_target_method(self) -> "VisualOperation":
+        vt, vm, _, _ = _LEGACY_TO_DECOUPLED.get(
+            self.action,
+            (VisualTarget.SENSITIVE_REGIONS, VisualMethod.BLUR, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+        )
+        if self.target is None:
+            self.target = vt
+        if self.method is None:
+            self.method = vm
+        return self
 
 
 class AudioOperation(BaseModel):

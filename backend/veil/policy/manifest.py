@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from veil.models import (
     AnalysisRunRecord,
+    AudioAction,
     AudioOperation,
     CoverageReport,
     EditManifest,
@@ -10,9 +11,13 @@ from veil.models import (
     PolicyAction,
     PolicyRecord,
     ReviewStatus,
+    SubtitleAction,
     SubtitleOperation,
     TimeInterval,
+    TrackedBox,
+    VisualMethod,
     VisualOperation,
+    VisualTarget,
 )
 
 
@@ -147,10 +152,15 @@ def compile_edit_manifest(
         if ev.review_status == ReviewStatus.PENDING and not rule.include_pending:
             continue
 
+        if rule.enabled is False and rule.action == PolicyAction.IGNORE:
+            continue
+
         is_uncertain_active = ev.uncertain and ev.review_status == ReviewStatus.PENDING
+        use_uncertain_override = False
         if is_uncertain_active:
             uncertain_ids.append(ev.id)
             action = rule.uncertain_action
+            use_uncertain_override = True
         else:
             if ev.review_status != ReviewStatus.CONFIRMED and ev.confidence < rule.min_confidence:
                 # Below threshold: route to uncertain_action conservatively instead of silently ignoring
@@ -158,11 +168,9 @@ def compile_edit_manifest(
                     continue
                 uncertain_ids.append(ev.id)
                 action = rule.uncertain_action
+                use_uncertain_override = True
             else:
                 action = rule.action
-
-        if action == PolicyAction.IGNORE:
-            continue
 
         start_s = round(max(0.0, ev.start_s - rule.padding_s), 3)
         end_s = round(min(media.duration_s, ev.end_s + rule.padding_s), 3)
@@ -174,65 +182,130 @@ def compile_edit_manifest(
                 manual_review_ids.append(ev.id)
             continue
 
-        if action in (
-            PolicyAction.BLUR_REGION,
-            PolicyAction.COVER_REGION,
-            PolicyAction.BLUR_PERSON,
-            PolicyAction.COVER_PERSON,
-            PolicyAction.OBSCURE_FRAME,
-            PolicyAction.COVER_FRAME,
+        # Resolve decoupled target, method, audio_action, and subtitle_action
+        if use_uncertain_override:
+            if action == PolicyAction.IGNORE:
+                continue
+            from veil.models import _LEGACY_TO_DECOUPLED
+            v_target, v_method, a_act, s_act = _LEGACY_TO_DECOUPLED.get(
+                action,
+                (VisualTarget.NONE, VisualMethod.NONE, AudioAction.ORIGINAL, SubtitleAction.ORIGINAL),
+            )
+        else:
+            v_target = rule.visual_target or VisualTarget.NONE
+            v_method = rule.visual_method or VisualMethod.NONE
+            a_act = rule.audio_action or AudioAction.ORIGINAL
+            s_act = rule.subtitle_action or SubtitleAction.ORIGINAL
+
+        if (
+            v_method == VisualMethod.NONE
+            and a_act == AudioAction.ORIGINAL
+            and s_act == SubtitleAction.ORIGINAL
         ):
-            is_full_frame = action in (PolicyAction.OBSCURE_FRAME, PolicyAction.COVER_FRAME)
-            is_whole_person = action in (PolicyAction.BLUR_PERSON, PolicyAction.COVER_PERSON)
-            person_boxes_raw = ev.metadata.get("person_regions") if is_whole_person else None
-            if is_full_frame:
-                chosen_regions = []
-            elif is_whole_person and person_boxes_raw:
-                from veil.models import TrackedBox
-                chosen_regions = [TrackedBox(**b) if isinstance(b, dict) else b for b in person_boxes_raw]
-            elif is_whole_person and ev.tracked_regions:
-                # Conservative expanded fallback when person segmentation was unavailable
-                from veil.processing.tracker import expand_tracked_box
-                chosen_regions = [
-                    expand_tracked_box(
-                        b,
-                        margin_pct=0.45,
-                        margin_px=24,
-                        frame_width=media.width,
-                        frame_height=media.height,
-                    )
-                    for b in ev.tracked_regions
-                ]
+            continue
+
+        # 1. Visual / Skip operation
+        if v_method == VisualMethod.SKIP_INTERVAL:
+            raw_skips.append(TimeInterval(start_s=start_s, end_s=end_s))
+        elif v_method != VisualMethod.NONE and v_target != VisualTarget.NONE:
+            effective_target = v_target
+            # Conservative fallback in strict/maximum profiles if person localization is unreliable
+            is_strict_policy = policy.id in ("strict", "maximum")
+            if (
+                is_strict_policy
+                and effective_target in (VisualTarget.ENTIRE_PERSON, VisualTarget.ENTIRE_BODY)
+                and ev.metadata.get("localization_reliable") is False
+            ):
+                effective_target = VisualTarget.ENTIRE_FRAME
+
+            if effective_target == VisualTarget.ENTIRE_FRAME:
+                chosen_regions: list[TrackedBox] = []
+            elif effective_target == VisualTarget.ENTIRE_BODY:
+                body_raw = ev.metadata.get("body_regions")
+                person_raw = ev.metadata.get("person_regions")
+                if body_raw:
+                    chosen_regions = [TrackedBox(**b) if isinstance(b, dict) else b for b in body_raw]
+                elif person_raw:
+                    chosen_regions = [TrackedBox(**b) if isinstance(b, dict) else b for b in person_raw]
+                elif ev.tracked_regions:
+                    from veil.processing.tracker import expand_tracked_box
+                    chosen_regions = [
+                        expand_tracked_box(b, margin_pct=0.38, margin_px=20, frame_width=media.width, frame_height=media.height)
+                        for b in ev.tracked_regions
+                    ]
+                else:
+                    chosen_regions = []
+            elif effective_target == VisualTarget.ENTIRE_PERSON:
+                person_raw = ev.metadata.get("person_regions")
+                if person_raw:
+                    chosen_regions = [TrackedBox(**b) if isinstance(b, dict) else b for b in person_raw]
+                elif ev.tracked_regions:
+                    from veil.processing.tracker import expand_tracked_box
+                    chosen_regions = [
+                        expand_tracked_box(b, margin_pct=0.45, margin_px=24, frame_width=media.width, frame_height=media.height)
+                        for b in ev.tracked_regions
+                    ]
+                else:
+                    chosen_regions = []
             else:
                 chosen_regions = ev.tracked_regions
+
+            # Map back to closest legacy PolicyAction for downstream compatibility
+            if effective_target == VisualTarget.ENTIRE_FRAME:
+                vis_legacy = (
+                    PolicyAction.OBSCURE_FRAME
+                    if v_method in (VisualMethod.BLUR, VisualMethod.PIXELATE)
+                    else PolicyAction.COVER_FRAME
+                )
+            elif effective_target in (VisualTarget.ENTIRE_PERSON, VisualTarget.ENTIRE_BODY):
+                vis_legacy = (
+                    PolicyAction.BLUR_PERSON
+                    if v_method in (VisualMethod.BLUR, VisualMethod.PIXELATE)
+                    else PolicyAction.COVER_PERSON
+                )
+            else:
+                vis_legacy = (
+                    PolicyAction.BLUR_REGION
+                    if v_method in (VisualMethod.BLUR, VisualMethod.PIXELATE)
+                    else PolicyAction.COVER_REGION
+                )
+
+            cover_col = "black" if v_method == VisualMethod.BLACKOUT else rule.cover_color
             visual_ops.append(
                 VisualOperation(
                     event_id=ev.id,
                     category=ev.category,
-                    action=action,
+                    action=vis_legacy,
+                    target=effective_target,
+                    method=v_method,
                     start_s=start_s,
                     end_s=end_s,
                     blur_strength=rule.blur_strength,
-                    cover_color=rule.cover_color,
+                    cover_color=cover_col,
                     region_margin_pct=rule.region_margin_pct,
                     region_margin_px=rule.region_margin_px,
                     regions=chosen_regions,
                 )
             )
-        elif action in (PolicyAction.MUTE_AUDIO, PolicyAction.BLEEP_AUDIO):
+
+        # 2. Independent Audio operation (can run alongside visual censorship!)
+        if a_act in (AudioAction.MUTE, AudioAction.BLEEP):
             audio_ops.append(
                 AudioOperation(
                     event_id=ev.id,
                     category=ev.category,
-                    action=action,
+                    action=PolicyAction.BLEEP_AUDIO if a_act == AudioAction.BLEEP else PolicyAction.MUTE_AUDIO,
                     start_s=start_s,
                     end_s=end_s,
                     bleep_freq_hz=rule.bleep_freq_hz,
                 )
             )
-        elif action == PolicyAction.REPLACE_SUBTITLE:
+
+        # 3. Independent Subtitle operation (can run alongside audio/visual censorship!)
+        if s_act in (SubtitleAction.REDACT, SubtitleAction.REPLACE):
             matched_terms = ev.metadata.get("matched_terms") or []
             matched_text = "|".join(matched_terms) if matched_terms else None
+            rep_txt = "███" if s_act == SubtitleAction.REDACT else rule.replacement_text
             subtitle_ops.append(
                 SubtitleOperation(
                     event_id=ev.id,
@@ -240,11 +313,9 @@ def compile_edit_manifest(
                     start_s=start_s,
                     end_s=end_s,
                     matched_text=matched_text,
-                    replacement_text=rule.replacement_text,
+                    replacement_text=rep_txt,
                 )
             )
-        elif action == PolicyAction.SKIP_INTERVAL:
-            raw_skips.append(TimeInterval(start_s=start_s, end_s=end_s))
 
     skip_intervals = merge_intervals(raw_skips)
     keep_segments = compute_keep_segments(media.duration_s, skip_intervals)

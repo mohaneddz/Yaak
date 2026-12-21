@@ -237,9 +237,13 @@ class Database:
                 base = {k: v.model_copy(deep=True) for k, v in DEFAULT_POLICY_RULES.items()}
                 for cat, (act, uact, pad) in overrides.items():
                     if cat in base:
-                        base[cat].action = act
-                        base[cat].uncertain_action = uact
-                        base[cat].padding_s = pad
+                        raw = base[cat].model_dump()
+                        raw["action"] = act
+                        raw["uncertain_action"] = uact
+                        raw["padding_s"] = pad
+                        for f in ("enabled", "visual_target", "visual_method", "audio_action", "subtitle_action"):
+                            raw.pop(f, None)
+                        base[cat] = PolicyRule(**raw)
                 return {k: v.model_dump() for k, v in base.items()}
 
             builtin_profiles = [
@@ -652,4 +656,28 @@ class Database:
                 f"UPDATE events SET review_status = ? WHERE id IN ({placeholders})",
                 [review_status.value, *event_ids],
             )
+            return cur.rowcount
+
+    def delete_media(self, media_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM media_items WHERE id = ?", (media_id,))
+            return cur.rowcount > 0
+
+    def delete_media_batch(self, media_ids: list[str]) -> int:
+        if not media_ids:
+            return 0
+        placeholders = ",".join("?" for _ in media_ids)
+        with self.connect() as conn:
+            cur = conn.execute(f"DELETE FROM media_items WHERE id IN ({placeholders})", media_ids)
+            return cur.rowcount
+
+    def clear_all_media(self) -> int:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM media_items")
+            return cur.rowcount
+
+    def delete_event(self, event_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+            return cur.rowcount > 0
             return cur.rowcount

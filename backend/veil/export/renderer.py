@@ -18,7 +18,9 @@ from veil.models import (
     MediaItem,
     PolicyAction,
     TrackedBox,
+    VisualMethod,
     VisualOperation,
+    VisualTarget,
 )
 from veil.processing.tracker import expand_tracked_box
 
@@ -94,29 +96,53 @@ def _interpolate_box_at(
     return (expanded.x, expanded.y, expanded.w, expanded.h)
 
 
+def _pixelate_roi(roi: np.ndarray, strength: int) -> np.ndarray:
+    """True mosaic pixelation: downscale ROI by block size and nearest-neighbor upscale."""
+    rh, rw = roi.shape[:2]
+    if rh < 4 or rw < 4:
+        return roi
+    block = max(6, int(round(strength * 0.65)))
+    small_w = max(2, rw // block)
+    small_h = max(2, rh // block)
+    small = cv2.resize(roi, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
+    return cv2.resize(small, (rw, rh), interpolation=cv2.INTER_NEAREST)
+
+
 def apply_visual_ops_to_frame(
     frame: np.ndarray,
     t: float,
     visual_ops: list[VisualOperation],
 ) -> np.ndarray:
     """
-    Apply all active visual operations (blur_region, cover_region, obscure_frame,
-    cover_frame) at timestamp t directly on a BGR frame in O(active_ops) time.
-    Supports unlimited overlapping regions cleanly.
+    Apply all active visual operations (blur, opaque_hide, pixelate, blackout) across
+    sensitive_regions, entire_body, entire_person, or entire_frame at timestamp t.
     """
     h, w = frame.shape[:2]
     for op in visual_ops:
         if t < op.start_s or t > op.end_s:
             continue
 
-        if op.action == PolicyAction.COVER_FRAME:
-            frame[:, :] = _parse_bgr_color(op.cover_color)
-            continue
+        method = op.method or (
+            VisualMethod.BLACKOUT if op.action == PolicyAction.COVER_FRAME
+            else VisualMethod.OPAQUE_HIDE if op.action in (PolicyAction.COVER_REGION, PolicyAction.COVER_PERSON)
+            else VisualMethod.BLUR
+        )
+        target = op.target or (
+            VisualTarget.ENTIRE_FRAME if op.action in (PolicyAction.COVER_FRAME, PolicyAction.OBSCURE_FRAME)
+            else VisualTarget.SENSITIVE_REGIONS
+        )
 
-        if op.action == PolicyAction.OBSCURE_FRAME:
-            k = max(31, (op.blur_strength * 2) | 1)
-            k = min(k, (min(w, h) // 2) | 1)
-            frame = cv2.GaussianBlur(frame, (k, k), 0)
+        if target == VisualTarget.ENTIRE_FRAME:
+            if method == VisualMethod.BLACKOUT:
+                frame[:, :] = (0, 0, 0)
+            elif method == VisualMethod.OPAQUE_HIDE:
+                frame[:, :] = _parse_bgr_color(op.cover_color)
+            elif method == VisualMethod.PIXELATE:
+                frame = _pixelate_roi(frame, op.blur_strength)
+            elif method == VisualMethod.BLUR:
+                k = max(31, (op.blur_strength * 2) | 1)
+                k = min(k, (min(w, h) // 2) | 1)
+                frame = cv2.GaussianBlur(frame, (k, k), 0)
             continue
 
         x, y, bw, bh = _interpolate_box_at(op, t, w, h)
@@ -125,9 +151,15 @@ def apply_visual_ops_to_frame(
         x2 = max(x1 + 1, min(x + bw, w))
         y2 = max(y1 + 1, min(y + bh, h))
 
-        if op.action in (PolicyAction.COVER_REGION, PolicyAction.COVER_PERSON):
+        if method == VisualMethod.BLACKOUT:
+            frame[y1:y2, x1:x2] = (0, 0, 0)
+        elif method == VisualMethod.OPAQUE_HIDE:
             frame[y1:y2, x1:x2] = _parse_bgr_color(op.cover_color)
-        elif op.action in (PolicyAction.BLUR_REGION, PolicyAction.BLUR_PERSON):
+        elif method == VisualMethod.PIXELATE:
+            roi = frame[y1:y2, x1:x2]
+            if roi.size > 0:
+                frame[y1:y2, x1:x2] = _pixelate_roi(roi, op.blur_strength)
+        elif method == VisualMethod.BLUR:
             roi = frame[y1:y2, x1:x2]
             if roi.size > 0:
                 k = max(15, (op.blur_strength * 2) | 1)
