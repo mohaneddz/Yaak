@@ -160,42 +160,60 @@ export default function App() {
     [],
   );
 
-  // Initial bootstrap
+  // Initial bootstrap with automatic retry while local backend warms up
   useEffect(() => {
+    let cancelled = false;
     (async () => {
-      try {
-        const [h, d, m, p] = await Promise.all([
-          api.health(),
-          api.listDetectors(),
-          api.listMedia(),
-          api.listPolicies(),
-        ]);
-        setHealth(h);
-        setDetectors(d.detectors);
-        setMediaList(m);
-        setPolicies(p);
-        const defPolicyId = p[0]?.id ?? "default";
-        setActivePolicyId(defPolicyId);
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        if (cancelled) return;
+        try {
+          const [h, d, m, p] = await Promise.all([
+            api.health(),
+            api.listDetectors(),
+            api.listMedia(),
+            api.listPolicies(),
+          ]);
+          if (cancelled) return;
+          setError(null);
+          setHealth(h);
+          setDetectors(d.detectors);
+          setMediaList(m);
+          setPolicies(p);
+          const defPolicyId = p[0]?.id ?? "default";
+          setActivePolicyId(defPolicyId);
 
-        // Keep default detector selection aligned with actually available real detectors
-        const availReal = d.detectors
-          .filter((det) => det.status !== "planned" && det.id !== "synthetic_marker")
-          .map((det) => det.id);
-        if (availReal.length > 0) {
-          setAnalysisSettings((prev) => ({ ...prev, detectorIds: availReal }));
-        }
+          const availReal = d.detectors
+            .filter(
+              (det) =>
+                det.status !== "planned" &&
+                det.id !== "synthetic_marker" &&
+                det.id !== "clap_ipa_kws",
+            )
+            .map((det) => det.id);
+          if (availReal.length > 0) {
+            setAnalysisSettings((prev) => ({ ...prev, detectorIds: availReal }));
+          }
 
-        // Fetch coverage summaries for library cards without auto-loading an unrequested file
-        if (m.length > 0) {
-          const covPairs = await Promise.all(
-            m.map(async (item) => [item.id, await api.getCoverage(item.id)] as const),
-          );
-          setCoverageMap(Object.fromEntries(covPairs));
+          if (m.length > 0) {
+            const covPairs = await Promise.all(
+              m.map(async (item) => [item.id, await api.getCoverage(item.id)] as const),
+            );
+            if (!cancelled) setCoverageMap(Object.fromEntries(covPairs));
+          }
+          return;
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => window.setTimeout(r, 350));
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to reach local Veil backend.");
+      }
+      if (!cancelled) {
+        setError(lastErr instanceof Error ? lastErr.message : "Failed to reach local Veil backend.");
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [loadMediaContext]);
 
   const refreshManifest = useCallback(

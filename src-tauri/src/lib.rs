@@ -138,15 +138,24 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let (port, child) = spawn_local_backend();
-            app.manage(BackendProcess(Mutex::new(child)));
-            if port != DEFAULT_PORT {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.eval(&format!(
-                        "window.__VEIL_API_ORIGIN__ = 'http://127.0.0.1:{port}';"
-                    ));
+            // Spawn local backend asynchronously so the desktop window appears immediately (<300ms)
+            let handle = app.handle().clone();
+            app.manage(BackendProcess(Mutex::new(None)));
+            thread::spawn(move || {
+                let (port, child) = spawn_local_backend();
+                if let Some(state) = handle.try_state::<BackendProcess>() {
+                    if let Ok(mut guard) = state.0.lock() {
+                        *guard = child;
+                    }
                 }
-            }
+                if port != DEFAULT_PORT {
+                    if let Some(win) = handle.get_webview_window("main") {
+                        let _ = win.eval(&format!(
+                            "window.__VEIL_API_ORIGIN__ = 'http://127.0.0.1:{port}';"
+                        ));
+                    }
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
