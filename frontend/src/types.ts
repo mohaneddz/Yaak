@@ -167,6 +167,7 @@ export interface PolicyRecord {
   rules: Record<string, PolicyRule>;
   updated_at: string;
   is_builtin?: boolean;
+  conservative_scene_protection?: boolean;
 }
 
 export interface EditManifest {

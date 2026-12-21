@@ -261,10 +261,21 @@ export const api = {
     apiFetch<PolicyRecord>(`/api/policies/${policyId}/reset`, {
       method: "POST",
     }),
-  savePolicy: (policyId: string, name: string, rules: Record<string, PolicyRule>) =>
+  savePolicy: (
+    policyId: string,
+    name: string,
+    rules: Record<string, PolicyRule>,
+    conservativeSceneProtection?: boolean,
+  ) =>
     apiFetch<PolicyRecord>(`/api/policies/${policyId}`, {
       method: "PUT",
-      body: JSON.stringify({ name, rules }),
+      body: JSON.stringify({
+        name,
+        rules,
+        ...(conservativeSceneProtection !== undefined
+          ? { conservative_scene_protection: conservativeSceneProtection }
+          : {}),
+      }),
     }),
   getManifest: (mediaId: string, policyId = "default") =>
     apiFetch<EditManifest>(`/api/media/${mediaId}/manifest?policy_id=${encodeURIComponent(policyId)}`),

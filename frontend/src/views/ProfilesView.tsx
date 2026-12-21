@@ -58,6 +58,7 @@ interface ProfilesViewProps {
   saving: boolean;
   onSelectPolicy: (policyId: string) => void;
   onChangeRule: (category: string, patch: Partial<PolicyRule>) => void;
+  onToggleConservativeScene?: (enabled: boolean) => void;
   onSavePolicy: () => void;
   onCreateProfile: (name: string) => Promise<void>;
   onDuplicateProfile: (policyId: string) => Promise<void>;
@@ -83,6 +84,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   saving,
   onSelectPolicy,
   onChangeRule,
+  onToggleConservativeScene,
   onSavePolicy,
   onCreateProfile,
   onDuplicateProfile,
@@ -256,6 +258,26 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Conservative scene-level protection toggle */}
+        {activePolicy && onToggleConservativeScene && (
+          <div className="surface-block row" style={{ justifyContent: "space-between", padding: "10px 14px", marginBottom: 10 }}>
+            <div>
+              <div style={{ fontWeight: 500, fontSize: 13 }}>Conservative scene-level protection</div>
+              <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                Extend confirmed explicit scenes to full shot boundaries to prevent clothing-transition flashes (does not affect ordinary non-explicit scenes).
+              </div>
+            </div>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={Boolean(activePolicy.conservative_scene_protection)}
+                onChange={(e) => onToggleConservativeScene(e.target.checked)}
+              />
+              <span className="toggle-track" />
+            </label>
+          </div>
+        )}
 
         {/* Context-Sensitive Rules Cards */}
         {activePolicy && (

@@ -82,8 +82,17 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [streamOffsetS, setStreamOffsetS] = useState(0);
   const [audioStream, setAudioStream] = useState(0);
+  // Local frame-accurate PTS updated directly in requestVideoFrameCallback (eliminates parent round-trip lag at 1.25x-4x)
+  const [livePtsS, setLivePtsS] = useState(currentTimeS);
   // Zero-leak curtain during seek, load, or MKV transcode buffer transitions
   const [isTransitioning, setIsTransitioning] = useState(false);
+
+  // Sync external seeks into livePtsS when paused or jumped
+  useEffect(() => {
+    if (!playing || Math.abs(livePtsS - currentTimeS) > 0.25) {
+      setLivePtsS(currentTimeS);
+    }
+  }, [currentTimeS, playing]);
 
   const isStrictMode = Boolean(strictStreamUrl);
 
@@ -293,10 +302,13 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     const handleFrameTime = (rawMediaTime: number) => {
       if (cancelled || el.paused) return;
       const t = media.browser_compatible ? rawMediaTime : streamOffsetS + rawMediaTime;
-      const hit = manifest?.skip_intervals.find((sk) => t >= sk.start_s && t < sk.end_s - 0.04);
+      const lead = Math.min(0.24, Math.max(0.045, (playbackRate - 1) * 0.065 + 0.045));
+      setLivePtsS(t);
+      const hit = manifest?.skip_intervals.find((sk) => t >= sk.start_s - lead && t < sk.end_s - 0.04);
       if (hit) {
         const target = Math.min(media.duration_s, hit.end_s + 0.03);
         setIsTransitioning(true);
+        setLivePtsS(target);
         if (media.browser_compatible) {
           el.currentTime = target;
         } else {
@@ -379,13 +391,17 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     }
   };
 
+  // Speed-compensated onset lead ensures masks engage ON TIME even at 1.25x, 2x, 4x playback
+  const evalT = playing ? livePtsS : currentTimeS;
+  const speedLeadS = playing ? Math.min(0.24, Math.max(0.045, (playbackRate - 1) * 0.065 + 0.045)) : 0;
+
   const manifestVisualOps =
-    manifest?.visual_ops.filter((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s) ??
+    manifest?.visual_ops.filter((op) => evalT >= op.start_s - speedLeadS && evalT <= op.end_s + 0.04) ??
     [];
   const activeVisualOps =
     manifestVisualOps.length > 0
       ? manifestVisualOps
-      : firstFrameOps.filter((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s);
+      : firstFrameOps.filter((op) => evalT >= op.start_s - speedLeadS && evalT <= op.end_s + 0.04);
 
   const resolveOpTarget = (op: EditManifest["visual_ops"][number]) =>
     op.target ??
@@ -399,6 +415,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         ? "opaque_hide"
         : "blur");
 
+  const methodStrength = (m: string) =>
+    m === "blackout" ? 4 : m === "opaque_hide" ? 3 : m === "pixelate" ? 2 : m === "blur" ? 1 : 0;
+
   const fullFrameBlackout =
     !isStrictMode &&
     activeVisualOps.some(
@@ -406,17 +425,21 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         resolveOpTarget(op) === "entire_frame" &&
         (resolveOpMethod(op) === "blackout" || resolveOpMethod(op) === "opaque_hide"),
     );
-  const fullFrameBlur =
-    !isStrictMode &&
-    activeVisualOps.some(
-      (op) => resolveOpTarget(op) === "entire_frame" && resolveOpMethod(op) === "blur",
-    );
   const fullFramePixelateOp =
-    !isStrictMode
+    !isStrictMode && !fullFrameBlackout
       ? activeVisualOps.find(
           (op) => resolveOpTarget(op) === "entire_frame" && resolveOpMethod(op) === "pixelate",
         ) ?? null
       : null;
+  const fullFrameBlur =
+    !isStrictMode &&
+    !fullFrameBlackout &&
+    !fullFramePixelateOp &&
+    activeVisualOps.some(
+      (op) => resolveOpTarget(op) === "entire_frame" && resolveOpMethod(op) === "blur",
+    );
+
+  const activeFullStrength = fullFrameBlackout ? 4 : fullFramePixelateOp ? 2 : fullFrameBlur ? 1 : 0;
 
   const firstFrameBlurring = !isStrictMode && screeningFirstFrame;
   const protectedHolding =
@@ -429,8 +452,16 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     !isStrictMode &&
     (isTransitioning || fullFrameBlackout || activeSkip !== null || unscannedCover || protectedHolding);
 
-  const activeOverlayBoxes = activeVisualOps
-    .filter((op) => resolveOpTarget(op) !== "entire_frame" && resolveOpMethod(op) !== "none")
+  // Canonical region box composition: skip boxes dominated by a full-frame op, and union
+  // overlapping same-method boxes so already-covered areas never render stacked double masks.
+  const rawOverlayBoxes = activeVisualOps
+    .filter((op) => {
+      if (resolveOpTarget(op) === "entire_frame") return false;
+      const m = resolveOpMethod(op);
+      if (m === "none") return false;
+      if (activeFullStrength > 0 && methodStrength(m) <= activeFullStrength) return false;
+      return true;
+    })
     .map((op) => {
       const method = resolveOpMethod(op);
       const strength = op.blur_strength ?? 25;
@@ -449,22 +480,22 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
           height: 100,
         };
       }
-      // Smooth linear interpolation between adjacent TrackedBoxes (eliminates box jumping/flicker)
+      // Smooth linear interpolation between adjacent TrackedBoxes at live PTS
       let x = boxes[0].x;
       let y = boxes[0].y;
       let w = boxes[0].w;
       let h = boxes[0].h;
-      if (currentTimeS <= boxes[0].timestamp_s) {
+      if (evalT <= boxes[0].timestamp_s) {
         ({ x, y, w, h } = boxes[0]);
-      } else if (currentTimeS >= boxes[boxes.length - 1].timestamp_s) {
+      } else if (evalT >= boxes[boxes.length - 1].timestamp_s) {
         ({ x, y, w, h } = boxes[boxes.length - 1]);
       } else {
         for (let i = 0; i < boxes.length - 1; i++) {
           const a = boxes[i];
           const b = boxes[i + 1];
-          if (currentTimeS >= a.timestamp_s && currentTimeS <= b.timestamp_s) {
+          if (evalT >= a.timestamp_s && evalT <= b.timestamp_s) {
             const dt = b.timestamp_s - a.timestamp_s;
-            const alpha = dt > 1e-4 ? (currentTimeS - a.timestamp_s) / dt : 0;
+            const alpha = dt > 1e-4 ? (evalT - a.timestamp_s) / dt : 0;
             x = a.x + (b.x - a.x) * alpha;
             y = a.y + (b.y - a.y) * alpha;
             w = a.w + (b.w - a.w) * alpha;
@@ -492,6 +523,38 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         height: (Math.max(2, y2 - y1) / Math.max(1, media.height)) * 100,
       };
     });
+
+  // Union overlapping boxes of the same method & sort ascending by strength (opaque/blackout on top)
+  const activeOverlayBoxes: typeof rawOverlayBoxes = [];
+  for (const box of rawOverlayBoxes) {
+    let merged = false;
+    for (let i = 0; i < activeOverlayBoxes.length; i++) {
+      const cur = activeOverlayBoxes[i];
+      if (cur.method !== box.method) continue;
+      const ax1 = cur.left, ay1 = cur.top, ax2 = cur.left + cur.width, ay2 = cur.top + cur.height;
+      const bx1 = box.left, by1 = box.top, bx2 = box.left + box.width, by2 = box.top + box.height;
+      const interW = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
+      const interH = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+      if (interW > 0 && interH > 0) {
+        const nx1 = Math.min(ax1, bx1);
+        const ny1 = Math.min(ay1, by1);
+        const nx2 = Math.max(ax2, bx2);
+        const ny2 = Math.max(ay2, by2);
+        activeOverlayBoxes[i] = {
+          ...cur,
+          strength: Math.max(cur.strength, box.strength),
+          left: nx1,
+          top: ny1,
+          width: nx2 - nx1,
+          height: ny2 - ny1,
+        };
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) activeOverlayBoxes.push(box);
+  }
+  activeOverlayBoxes.sort((a, b) => methodStrength(a.method) - methodStrength(b.method));
 
   // Live genuine pixelation canvas renderer (draws pixel-mosaic only over active pixelate ROIs)
   const hasPixelate =

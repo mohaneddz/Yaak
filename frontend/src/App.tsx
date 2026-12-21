@@ -531,7 +531,12 @@ export default function App() {
       prev.map((p) => (p.id === activePolicy.id ? { ...p, rules: nextRules } : p)),
     );
     try {
-      const saved = await api.savePolicy(activePolicy.id, activePolicy.name, nextRules);
+      const saved = await api.savePolicy(
+        activePolicy.id,
+        activePolicy.name,
+        nextRules,
+        activePolicy.conservative_scene_protection,
+      );
       setPolicies((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
       if (activeMedia) await refreshManifest(activeMedia.id, saved.id);
     } catch (err) {
@@ -556,7 +561,12 @@ export default function App() {
     setError(null);
     setBusy("Saving profile…");
     try {
-      const saved = await api.savePolicy(activePolicy.id, activePolicy.name, activePolicy.rules);
+      const saved = await api.savePolicy(
+        activePolicy.id,
+        activePolicy.name,
+        activePolicy.rules,
+        activePolicy.conservative_scene_protection,
+      );
       setPolicies((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
       setProfileDirty(false);
       if (activeMedia) await refreshManifest(activeMedia.id, saved.id);
@@ -1177,6 +1187,13 @@ export default function App() {
             saving={!!busy}
             onSelectPolicy={handleSelectPolicy}
             onChangeRule={handleProfileRuleChange}
+            onToggleConservativeScene={(enabled) => {
+              if (!activePolicy) return;
+              setPolicies((prev) =>
+                prev.map((p) => (p.id === activePolicy.id ? { ...p, conservative_scene_protection: enabled } : p)),
+              );
+              setProfileDirty(true);
+            }}
             onSavePolicy={handleSaveProfile}
             onCreateProfile={handleCreateProfile}
             onDuplicateProfile={handleDuplicateProfile}
