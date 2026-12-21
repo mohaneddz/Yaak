@@ -200,6 +200,57 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) 
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
+BUILTIN_POLICY_IDS = {"default", "strict", "maximum"}
+
+
+def build_builtin_profiles() -> list[tuple[str, str, dict]]:
+    def _make_profile(overrides: dict[str, tuple[PolicyAction, PolicyAction, float]]) -> dict:
+        base = {k: v.model_copy(deep=True) for k, v in DEFAULT_POLICY_RULES.items()}
+        for cat, (act, uact, pad) in overrides.items():
+            if cat in base:
+                raw = base[cat].model_dump()
+                raw["action"] = act
+                raw["uncertain_action"] = uact
+                raw["padding_s"] = pad
+                for f in ("enabled", "visual_target", "visual_method", "audio_action", "subtitle_action"):
+                    raw.pop(f, None)
+                base[cat] = PolicyRule(**raw)
+        return {k: v.model_dump() for k, v in base.items()}
+
+    return [
+        ("default", "Balanced", _make_profile({})),
+        (
+            "strict",
+            "Strict (Whole-Person)",
+            _make_profile({
+                "nudity_explicit": (PolicyAction.COVER_PERSON, PolicyAction.COVER_PERSON, 0.35),
+                "nudity_partial": (PolicyAction.BLUR_PERSON, PolicyAction.MANUAL_REVIEW, 0.25),
+                "revealing_clothing": (PolicyAction.BLUR_PERSON, PolicyAction.IGNORE, 0.20),
+                "kissing": (PolicyAction.SKIP_INTERVAL, PolicyAction.OBSCURE_FRAME, 0.30),
+                "sexual_activity": (PolicyAction.SKIP_INTERVAL, PolicyAction.COVER_FRAME, 0.40),
+                "suggestive_scene": (PolicyAction.OBSCURE_FRAME, PolicyAction.IGNORE, 0.25),
+                "profanity": (PolicyAction.BLEEP_AUDIO, PolicyAction.MUTE_AUDIO, 0.08),
+                "inappropriate_audio": (PolicyAction.MUTE_AUDIO, PolicyAction.MUTE_AUDIO, 0.20),
+            }),
+        ),
+        (
+            "maximum",
+            "Maximum (Zero-Exposure)",
+            _make_profile({
+                "nudity_explicit": (PolicyAction.SKIP_INTERVAL, PolicyAction.COVER_FRAME, 0.50),
+                "nudity_partial": (PolicyAction.COVER_PERSON, PolicyAction.COVER_PERSON, 0.35),
+                "revealing_clothing": (PolicyAction.COVER_PERSON, PolicyAction.BLUR_PERSON, 0.30),
+                "kissing": (PolicyAction.SKIP_INTERVAL, PolicyAction.SKIP_INTERVAL, 0.40),
+                "sexual_activity": (PolicyAction.SKIP_INTERVAL, PolicyAction.SKIP_INTERVAL, 0.50),
+                "suggestive_scene": (PolicyAction.COVER_FRAME, PolicyAction.OBSCURE_FRAME, 0.35),
+                "profanity": (PolicyAction.MUTE_AUDIO, PolicyAction.MUTE_AUDIO, 0.12),
+                "inappropriate_audio": (PolicyAction.SKIP_INTERVAL, PolicyAction.MUTE_AUDIO, 0.30),
+            }),
+        ),
+        ("custom", "Custom", _make_profile({})),
+    ]
+
+
 class Database:
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = db_path or DB_PATH
@@ -232,52 +283,7 @@ class Database:
             _ensure_column(conn, "events", "uncertain", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, "events", "uncertainty_reason", "TEXT")
 
-            # Seed intuitive built-in profiles: Balanced (default), Strict, Maximum, Custom
-            def _make_profile(overrides: dict[str, tuple[PolicyAction, PolicyAction, float]]) -> dict:
-                base = {k: v.model_copy(deep=True) for k, v in DEFAULT_POLICY_RULES.items()}
-                for cat, (act, uact, pad) in overrides.items():
-                    if cat in base:
-                        raw = base[cat].model_dump()
-                        raw["action"] = act
-                        raw["uncertain_action"] = uact
-                        raw["padding_s"] = pad
-                        for f in ("enabled", "visual_target", "visual_method", "audio_action", "subtitle_action"):
-                            raw.pop(f, None)
-                        base[cat] = PolicyRule(**raw)
-                return {k: v.model_dump() for k, v in base.items()}
-
-            builtin_profiles = [
-                ("default", "Balanced", _make_profile({})),
-                (
-                    "strict",
-                    "Strict (Whole-Person)",
-                    _make_profile({
-                        "nudity_explicit": (PolicyAction.COVER_PERSON, PolicyAction.COVER_PERSON, 0.35),
-                        "nudity_partial": (PolicyAction.BLUR_PERSON, PolicyAction.MANUAL_REVIEW, 0.25),
-                        "revealing_clothing": (PolicyAction.BLUR_PERSON, PolicyAction.IGNORE, 0.20),
-                        "kissing": (PolicyAction.SKIP_INTERVAL, PolicyAction.OBSCURE_FRAME, 0.30),
-                        "sexual_activity": (PolicyAction.SKIP_INTERVAL, PolicyAction.COVER_FRAME, 0.40),
-                        "suggestive_scene": (PolicyAction.OBSCURE_FRAME, PolicyAction.IGNORE, 0.25),
-                        "profanity": (PolicyAction.BLEEP_AUDIO, PolicyAction.MUTE_AUDIO, 0.08),
-                        "inappropriate_audio": (PolicyAction.MUTE_AUDIO, PolicyAction.MUTE_AUDIO, 0.20),
-                    }),
-                ),
-                (
-                    "maximum",
-                    "Maximum (Zero-Exposure)",
-                    _make_profile({
-                        "nudity_explicit": (PolicyAction.SKIP_INTERVAL, PolicyAction.COVER_FRAME, 0.50),
-                        "nudity_partial": (PolicyAction.COVER_PERSON, PolicyAction.COVER_PERSON, 0.35),
-                        "revealing_clothing": (PolicyAction.COVER_PERSON, PolicyAction.BLUR_PERSON, 0.30),
-                        "kissing": (PolicyAction.SKIP_INTERVAL, PolicyAction.SKIP_INTERVAL, 0.40),
-                        "sexual_activity": (PolicyAction.SKIP_INTERVAL, PolicyAction.SKIP_INTERVAL, 0.50),
-                        "suggestive_scene": (PolicyAction.COVER_FRAME, PolicyAction.OBSCURE_FRAME, 0.35),
-                        "profanity": (PolicyAction.MUTE_AUDIO, PolicyAction.MUTE_AUDIO, 0.12),
-                        "inappropriate_audio": (PolicyAction.SKIP_INTERVAL, PolicyAction.MUTE_AUDIO, 0.30),
-                    }),
-                ),
-                ("custom", "Custom", _make_profile({})),
-            ]
+            builtin_profiles = build_builtin_profiles()
             for pid, pname, prules in builtin_profiles:
                 row = conn.execute("SELECT id, name, rules_json FROM policies WHERE id = ?", (pid,)).fetchone()
                 if row is None:
@@ -497,13 +503,27 @@ class Database:
         )
 
     def replace_events_for_detector(
-        self, media_id: str, detector_source_model: str, new_events: list[EventRecord]
+        self,
+        media_id: str,
+        detector_source_model: str,
+        new_events: list[EventRecord],
+        preserve_manual: bool = True,
     ) -> None:
         with self.connect() as conn:
-            conn.execute(
-                "DELETE FROM events WHERE media_id = ? AND source_model = ?",
-                (media_id, detector_source_model),
-            )
+            if preserve_manual:
+                conn.execute(
+                    """
+                    DELETE FROM events
+                    WHERE media_id = ? AND source_model = ?
+                      AND COALESCE(json_extract(metadata_json, '$.manual_edited'), 0) != 1
+                    """,
+                    (media_id, detector_source_model),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM events WHERE media_id = ? AND source_model = ?",
+                    (media_id, detector_source_model),
+                )
             for ev in new_events:
                 conn.execute(
                     """
@@ -530,6 +550,59 @@ class Database:
                         json.dumps(ev.metadata),
                     ),
                 )
+
+    def clear_analysis_cache(self, media_id: str | None = None, preserve_manual: bool = True) -> dict:
+        with self.connect() as conn:
+            if media_id:
+                if preserve_manual:
+                    ev_del = conn.execute(
+                        """
+                        DELETE FROM events WHERE media_id = ?
+                          AND COALESCE(json_extract(metadata_json, '$.manual_edited'), 0) != 1
+                        """,
+                        (media_id,),
+                    ).rowcount
+                    # Keep anchor run rows referenced by preserved manual events, invalidating their cache hash
+                    conn.execute(
+                        """
+                        UPDATE analysis_runs SET settings_hash = 'manual_preserved', status = 'manual_anchor'
+                        WHERE media_id = ? AND id IN (SELECT DISTINCT run_id FROM events WHERE media_id = ?)
+                        """,
+                        (media_id, media_id),
+                    )
+                    run_del = conn.execute(
+                        """
+                        DELETE FROM analysis_runs WHERE media_id = ?
+                          AND id NOT IN (SELECT DISTINCT run_id FROM events WHERE media_id = ?)
+                        """,
+                        (media_id, media_id),
+                    ).rowcount
+                else:
+                    ev_del = conn.execute("DELETE FROM events WHERE media_id = ?", (media_id,)).rowcount
+                    run_del = conn.execute("DELETE FROM analysis_runs WHERE media_id = ?", (media_id,)).rowcount
+            else:
+                if preserve_manual:
+                    ev_del = conn.execute(
+                        "DELETE FROM events WHERE COALESCE(json_extract(metadata_json, '$.manual_edited'), 0) != 1"
+                    ).rowcount
+                    conn.execute(
+                        """
+                        UPDATE analysis_runs SET settings_hash = 'manual_preserved', status = 'manual_anchor'
+                        WHERE id IN (SELECT DISTINCT run_id FROM events)
+                        """
+                    )
+                    run_del = conn.execute(
+                        "DELETE FROM analysis_runs WHERE id NOT IN (SELECT DISTINCT run_id FROM events)"
+                    ).rowcount
+                else:
+                    ev_del = conn.execute("DELETE FROM events").rowcount
+                    run_del = conn.execute("DELETE FROM analysis_runs").rowcount
+            return {"deleted_runs": run_del, "deleted_events": ev_del}
+
+    def count_analysis_runs(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM analysis_runs").fetchone()
+            return int(row["c"]) if row else 0
 
     def list_events(self, media_id: str, run_id: str | None = None) -> list[EventRecord]:
         with self.connect() as conn:
@@ -567,14 +640,16 @@ class Database:
         if new_end <= new_start:
             raise ValueError("Event end_s must be strictly greater than start_s")
         new_cat = category if category is not None else ev.category
+        new_meta = dict(ev.metadata)
+        new_meta["manual_edited"] = True
         with self.connect() as conn:
             conn.execute(
                 """
                 UPDATE events
-                SET review_status = ?, start_s = ?, end_s = ?, category = ?
+                SET review_status = ?, start_s = ?, end_s = ?, category = ?, metadata_json = ?
                 WHERE id = ?
                 """,
-                (new_status.value, new_start, new_end, new_cat, event_id),
+                (new_status.value, new_start, new_end, new_cat, json.dumps(new_meta), event_id),
             )
         return self.get_event(event_id)
 
@@ -587,7 +662,46 @@ class Database:
             name=row["name"],
             rules=rules,
             updated_at=row["updated_at"],
+            is_builtin=row["id"] in BUILTIN_POLICY_IDS,
         )
+
+    def delete_policy(self, policy_id: str) -> bool:
+        if policy_id in BUILTIN_POLICY_IDS:
+            raise ValueError("Built-in presets cannot be deleted")
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM policies WHERE id = ?", (policy_id,))
+            return cur.rowcount > 0
+
+    def reset_builtin_policy(self, policy_id: str) -> PolicyRecord:
+        match = next((p for p in build_builtin_profiles() if p[0] == policy_id), None)
+        if not match:
+            raise ValueError(f"'{policy_id}' is not a resettable built-in preset")
+        pid, pname, prules = match
+        pol = PolicyRecord(
+            id=pid,
+            name=pname,
+            rules={k: PolicyRule(**v) for k, v in prules.items()},
+            updated_at=utc_now(),
+            is_builtin=pid in BUILTIN_POLICY_IDS,
+        )
+        return self.save_policy(pol)
+
+    def get_app_setting(self, key: str, default: object = None) -> object:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,)).fetchone()
+            return json.loads(row["value_json"]) if row else default
+
+    def save_app_setting(self, key: str, value: object) -> object:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (key, json.dumps(value), utc_now()),
+            )
+        return value
 
     def get_policy(self, policy_id: str = "default") -> PolicyRecord | None:
         with self.connect() as conn:

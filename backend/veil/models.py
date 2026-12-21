@@ -202,6 +202,7 @@ class AnalysisRequest(BaseModel):
     region_margin_px: int = Field(default=8, ge=0, le=200)
     respect_scene_boundaries: bool = True
     force_rerun: bool = False
+    use_cache: bool = True
     profanity_terms: list[str] | None = None
     whisper_model_size: str = "base"
     job_id: str | None = None
@@ -297,6 +298,7 @@ class PolicyRecord(BaseModel):
     name: str
     rules: dict[str, PolicyRule]
     updated_at: str
+    is_builtin: bool = False
 
 
 class PolicyUpdateRequest(BaseModel):

@@ -12,7 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from veil.config import DATA_DIR
+from veil.config import DATA_DIR, RENDERER_VERSION, SCENE_DETECT_VERSION, TRACKER_VERSION
 from veil.db import Database, utc_now
 from veil.detectors.base import RawFrameDetection
 from veil.detectors.clap_ipa_kws import ClapIpaKwsAdapter
@@ -279,6 +279,14 @@ def run_analysis(
     """
     runs: list[AnalysisRunRecord] = []
     mode_cfg = resolve_analysis_mode(req, media_fps=media.fps)
+    bypass_cache = req.force_rerun or (not req.use_cache)
+    job_registry.update_progress(
+        job_id,
+        stage="Preparing media",
+        total_duration_s=media.duration_s,
+        indeterminate=True,
+        cache_status="fresh" if bypass_cache else "cached",
+    )
 
     for detector_id in req.detector_ids:
         if cancel_event is not None and cancel_event.is_set():
@@ -665,15 +673,26 @@ def run_analysis(
             "region_margin_px": req.region_margin_px,
             "respect_scene_boundaries": req.respect_scene_boundaries,
             "persistent_person_tracker": isinstance(vis_det, NudeNetAdapter),
+            "scene_detect_version": SCENE_DETECT_VERSION,
+            "tracker_version": TRACKER_VERSION,
+            "renderer_version": RENDERER_VERSION,
+            "audio_stream_count": media.audio_stream_count,
         }
         settings_hash = _hash_settings(settings)
 
-        if not req.force_rerun:
+        if not bypass_cache:
             cached = db.find_cached_run(media.fingerprint, info.id, info.model_version, settings_hash)
             if cached:
                 runs.append(cached)
                 continue
 
+        job_registry.update_progress(
+            job_id,
+            stage="Loading models",
+            total_duration_s=media.duration_s,
+            indeterminate=True,
+            cache_status="fresh",
+        )
         t0 = time.perf_counter()
         raw_dets, frame_count, last_ts_s, was_cancelled, inline_scenes, scan_profile = _scan_video_ffmpeg_pipe(
             media=media,
@@ -685,6 +704,11 @@ def run_analysis(
             job_id=job_id,
         )
 
+        # Atomic fresh re-analysis: if user bypassed cache and cancelled mid-way,
+        # keep previously valid completed events intact instead of corrupting them.
+        if was_cancelled and bypass_cache and db.list_runs_for_media(media.id):
+            continue
+
         if not was_cancelled:
             db.update_media_scenes(media.id, inline_scenes)
             media.scene_boundaries = inline_scenes
@@ -695,6 +719,8 @@ def run_analysis(
         # Pass 1 merge (use Persistent Person-Centric Tracker for NudeNet so censorship
         # stays locked on the same visible person across pose changes & temporary drops!)
         t_merge = time.perf_counter()
+        if isinstance(vis_det, NudeNetAdapter) and not was_cancelled:
+            job_registry.update_progress(job_id, stage="Person tracking", indeterminate=True)
         persistent_evs = (
             _run_persistent_person_pass(
                 media=media,
@@ -882,11 +908,48 @@ def run_shared_visual_and_parallel_audio(
     """
     t_wall0 = time.perf_counter()
     mode_cfg = resolve_analysis_mode(req, media_fps=media.fps)
+    bypass_cache = req.force_rerun or (not req.use_cache)
+    job_registry.update_progress(
+        job_id,
+        stage="Preparing media",
+        total_duration_s=media.duration_s,
+        indeterminate=True,
+        cache_status="fresh" if bypass_cache else "cached",
+    )
     audio_ids = [
         d for d in req.detector_ids
         if d in (SubtitleProfanityDetector.DETECTOR_ID, WhisperProfanityDetector.DETECTOR_ID, NonVerbalAudioAdapter.DETECTOR_ID, ClapIpaKwsAdapter.DETECTOR_ID)
     ]
     visual_ids = [d for d in req.detector_ids if d not in audio_ids]
+
+    shared_settings_hash = _hash_settings({
+        "shared": True,
+        "mode": mode_cfg.mode.value,
+        "fps": mode_cfg.sample_fps,
+        "min_conf": req.min_confidence,
+        "scene_detect_version": SCENE_DETECT_VERSION,
+        "tracker_version": TRACKER_VERSION,
+        "renderer_version": RENDERER_VERSION,
+        "audio_stream_count": media.audio_stream_count,
+    })
+
+    # Fast cache reuse across all requested visual + audio detectors when Use Cached is enabled!
+    if not bypass_cache and visual_ids:
+        cached_vis: list[AnalysisRunRecord] = []
+        for vid in visual_ids:
+            vdet = get_visual_detector(vid)
+            vinfo = vdet.info()
+            c_run = db.find_cached_run(media.fingerprint, vinfo.id, vinfo.model_version, shared_settings_hash)
+            if c_run:
+                cached_vis.append(c_run)
+        if len(cached_vis) == len(visual_ids):
+            a_runs: list[AnalysisRunRecord] = []
+            if audio_ids:
+                a_runs, _ = run_analysis(db, media, req.model_copy(update={"detector_ids": audio_ids}), cancel_event=cancel_event, job_id=None)
+            all_r = cached_vis + a_runs
+            fused_cached = fuse_multimodal_events(db.list_events(media.id), scene_boundaries=media.scene_boundaries)
+            job_registry.update_progress(job_id, stage="Using cached analysis", progress_pct=100.0, indeterminate=False, cache_status="cached")
+            return all_r, fused_cached
 
     runs: list[AnalysisRunRecord] = []
     audio_timings: dict[str, float] = {}
@@ -1011,6 +1074,16 @@ def run_shared_visual_and_parallel_audio(
                         processed += 1
                         if len(b_frames) >= 16:
                             _flush()
+                            job_registry.update_progress(
+                                job_id,
+                                stage="Visual screening",
+                                processed_frames=processed,
+                                total_frames_est=max(processed, int(round(media.duration_s * mode_cfg.sample_fps))),
+                                analyzed_duration_s=ts,
+                                total_duration_s=media.duration_s,
+                                indeterminate=False,
+                                cache_status="fresh",
+                            )
                     _flush()
                 finally:
                     try:
@@ -1051,14 +1124,21 @@ def run_shared_visual_and_parallel_audio(
                     )
                 r_n = AnalysisRunRecord(
                     id=rid, media_id=media.id, fingerprint=media.fingerprint, detector_id=info_n.id,
-                    model_version=info_n.model_version, settings_hash=_hash_settings({"shared": True, "fps": mode_cfg.sample_fps}),
-                    settings={"analysis_mode": mode_cfg.mode.value, "sample_fps": mode_cfg.sample_fps, "shared_decode": True},
+                    model_version=info_n.model_version, settings_hash=shared_settings_hash,
+                    settings={
+                        "analysis_mode": mode_cfg.mode.value,
+                        "sample_fps": mode_cfg.sample_fps,
+                        "shared_decode": True,
+                        "scene_detect_version": SCENE_DETECT_VERSION,
+                        "tracker_version": TRACKER_VERSION,
+                    },
                     status="cancelled" if was_cancelled else "completed", cached=False,
                     event_count=len(evs_n), duration_ms=round((decode_s + nn_s + pseg_s) * 1000.0, 2),
                     frame_count=processed, analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)], created_at=utc_now(),
                 )
-                db.save_analysis_run(r_n)
-                db.replace_events_for_detector(media.id, info_n.id, evs_n)
+                if not (was_cancelled and bypass_cache and db.list_runs_for_media(media.id)):
+                    db.save_analysis_run(r_n)
+                    db.replace_events_for_detector(media.id, info_n.id, evs_n, preserve_manual=True)
                 runs.append(r_n)
 
             if sem_det is not None:
@@ -1079,14 +1159,21 @@ def run_shared_visual_and_parallel_audio(
                 )
                 r_s = AnalysisRunRecord(
                     id=rid_s, media_id=media.id, fingerprint=media.fingerprint, detector_id=info_s.id,
-                    model_version=info_s.model_version, settings_hash=_hash_settings({"shared": True, "fps": mode_cfg.sample_fps}),
-                    settings={"analysis_mode": mode_cfg.mode.value, "sample_fps": mode_cfg.sample_fps, "shared_decode": True},
+                    model_version=info_s.model_version, settings_hash=shared_settings_hash,
+                    settings={
+                        "analysis_mode": mode_cfg.mode.value,
+                        "sample_fps": mode_cfg.sample_fps,
+                        "shared_decode": True,
+                        "scene_detect_version": SCENE_DETECT_VERSION,
+                        "tracker_version": TRACKER_VERSION,
+                    },
                     status="cancelled" if was_cancelled else "completed", cached=False,
                     event_count=len(evs_s), duration_ms=round(sem_s * 1000.0, 2),
                     frame_count=processed, analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)], created_at=utc_now(),
                 )
-                db.save_analysis_run(r_s)
-                db.replace_events_for_detector(media.id, info_s.id, evs_s)
+                if not (was_cancelled and bypass_cache and db.list_runs_for_media(media.id)):
+                    db.save_analysis_run(r_s)
+                    db.replace_events_for_detector(media.id, info_s.id, evs_s, preserve_manual=True)
                 runs.append(r_s)
 
             track_ms = round((time.perf_counter() - t_track0) * 1000.0, 2)

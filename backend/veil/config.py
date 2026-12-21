@@ -17,6 +17,12 @@ FIXTURES_DIR = PROJECT_ROOT / "fixtures"
 API_HOST = "127.0.0.1"
 API_PORT = int(os.environ.get("VEIL_PORT", "8765"))
 
+# Explicit pipeline component versions for deterministic cache invalidation
+SCENE_DETECT_VERSION = "hist-mad-v2.0"
+TRACKER_VERSION = "persistent-botsort-cmc-reid-v2.1"
+RENDERER_VERSION = "veil-render-v2.1"
+POLICY_SCHEMA_VERSION = "decoupled-v2.0"
+
 
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)

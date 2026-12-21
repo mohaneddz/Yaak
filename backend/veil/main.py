@@ -47,7 +47,25 @@ from veil.models import (
     PolicyUpdateRequest,
 )
 from veil.policy.manifest import compile_edit_manifest, compute_coverage_report
+from veil.processing.progressive import progressive_manager, screen_frame_at_pts
 from veil.processing.runner import run_analysis, run_shared_visual_and_parallel_audio
+
+
+class LookaheadRequest(BaseModel):
+    position_s: float = 0.0
+    window_s: float = 25.0
+    continue_background: bool = True
+    sample_fps: float = 2.0
+    wait_first_chunk: bool = False
+
+
+class PolicyCreateRequest(BaseModel):
+    name: str
+    clone_from_id: str | None = "default"
+
+
+class PolicyRenameRequest(BaseModel):
+    name: str
 
 ALLOWED_ORIGINS = [
     "http://127.0.0.1:5173",
@@ -122,12 +140,54 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     @app.get("/api/system/cache")
     def system_cache(x_veil_token: str | None = Header(default=None)) -> dict:
         _check_token(x_veil_token)
-        return get_cache_summary()
+        summary = get_cache_summary()
+        summary["analysis_runs_count"] = database.count_analysis_runs()
+        return summary
 
     @app.delete("/api/system/cache")
     def purge_system_cache(x_veil_token: str | None = Header(default=None)) -> dict:
         _check_token(x_veil_token)
-        return clear_filtered_cache()
+        res = clear_filtered_cache()
+        summary = get_cache_summary()
+        summary["analysis_runs_count"] = database.count_analysis_runs()
+        return {**res, **summary}
+
+    @app.delete("/api/system/analysis-cache")
+    def purge_analysis_cache(
+        media_id: str | None = Query(default=None),
+        preserve_manual: bool = Query(default=True),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        res = database.clear_analysis_cache(media_id=media_id, preserve_manual=preserve_manual)
+        return {**res, "analysis_runs_count": database.count_analysis_runs()}
+
+    @app.get("/api/settings/app")
+    def get_app_settings(x_veil_token: str | None = Header(default=None)) -> dict:
+        _check_token(x_veil_token)
+        return {
+            "use_cached_analysis": bool(database.get_app_setting("use_cached_analysis", True)),
+            "viewing_protection_mode": str(database.get_app_setting("viewing_protection_mode", "unfiltered")),
+            "pending_behavior": str(database.get_app_setting("pending_behavior", "blur")),
+            "low_conf_behavior": str(database.get_app_setting("low_conf_behavior", "manual_review")),
+            "error_behavior": str(database.get_app_setting("error_behavior", "cover")),
+            "lookahead_window_s": float(database.get_app_setting("lookahead_window_s", 25.0)),
+        }
+
+    @app.put("/api/settings/app")
+    def put_app_settings(payload: dict, x_veil_token: str | None = Header(default=None)) -> dict:
+        _check_token(x_veil_token)
+        for key in (
+            "use_cached_analysis",
+            "viewing_protection_mode",
+            "pending_behavior",
+            "low_conf_behavior",
+            "error_behavior",
+            "lookahead_window_s",
+        ):
+            if key in payload:
+                database.save_app_setting(key, payload[key])
+        return get_app_settings(x_veil_token)
 
     @app.get("/api/settings/profanity")
     def get_profanity_settings(x_veil_token: str | None = Header(default=None)) -> dict:
@@ -336,19 +396,14 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         events = database.list_events(media_id)
         return compute_coverage_report(item, runs, events)
 
-    @app.post("/api/media/{media_id}/screen-first-frame")
-    def screen_first_frame(
+    @app.post("/api/media/{media_id}/screen-frame")
+    def screen_frame_endpoint(
         media_id: str,
+        t: float = Query(default=0.0, ge=0.0),
         policy_id: str = Query(default="default"),
         x_veil_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        """Fast (~80ms) frame-0 safety check before unveiling a newly loaded clip."""
-        import time as _time
-        import cv2
-        from veil.detectors.registry import get_person_segmenter, get_visual_detector
-        from veil.models import EventRecord, ReviewStatus, TrackedBox
-        from veil.processing.person_tracker import _body_box_from_person
-
+        """Exact presentation-timestamp single-frame screening before display."""
         _check_token(x_veil_token)
         item = database.get_media(media_id)
         if not item:
@@ -357,65 +412,60 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
             raise HTTPException(status_code=404, detail="Source media file not found on disk")
         policy = database.get_policy(policy_id) or database.get_policy("default")
         assert policy is not None
+        return screen_frame_at_pts(item, timestamp_s=t, policy=policy)
 
-        t0 = _time.perf_counter()
-        cap = cv2.VideoCapture(item.file_path)
-        ok, frame = cap.read()
-        cap.release()
-        if not ok or frame is None:
-            return {"flagged": False, "visual_ops": [], "latency_ms": round((_time.perf_counter() - t0) * 1000.0, 1)}
+    @app.post("/api/media/{media_id}/screen-first-frame")
+    def screen_first_frame(
+        media_id: str,
+        policy_id: str = Query(default="default"),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Backwards-compatible alias for screening frame 0 at t=0.0s."""
+        return screen_frame_endpoint(media_id=media_id, t=0.0, policy_id=policy_id, x_veil_token=x_veil_token)
 
-        nn = get_visual_detector("nudenet_320n")
-        dets = nn.detect_frame(frame, timestamp_s=0.0, frame_index=0, min_confidence=0.28)
-        if dets:
-            try:
-                pseg = get_person_segmenter("ssdlite")
-                pseg.elevate_detections_to_persons(frame, dets, item.width, item.height)
-            except Exception:
-                pass
+    @app.post("/api/media/{media_id}/lookahead")
+    def start_progressive_lookahead(
+        media_id: str,
+        req: LookaheadRequest,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        if not Path(item.file_path).exists():
+            raise HTTPException(status_code=404, detail="Source media file not found on disk")
+        return progressive_manager.schedule_lookahead(
+            database,
+            item,
+            position_s=req.position_s,
+            window_s=req.window_s,
+            continue_background=req.continue_background,
+            sample_fps=req.sample_fps,
+            wait_first_chunk=req.wait_first_chunk,
+        )
 
-        temp_events: list[EventRecord] = []
-        for idx, d in enumerate(dets):
-            if d.box is None:
-                continue
-            bx, by, bw, bh = d.box
-            pbox = d.metadata.get("person_box")
-            meta: dict[str, Any] = {"first_frame_screen": True}
-            if pbox:
-                px, py, pw, ph = pbox
-                meta["person_regions"] = [
-                    {"timestamp_s": 0.0, "x": px, "y": py, "w": pw, "h": ph, "confidence": d.confidence, "interpolated": False}
-                ]
-                bbx, bby, bbw, bbh = _body_box_from_person((px, py, pw, ph), item.width, item.height)
-                meta["body_regions"] = [
-                    {"timestamp_s": 0.0, "x": bbx, "y": bby, "w": bbw, "h": bbh, "confidence": d.confidence, "interpolated": False}
-                ]
-            temp_events.append(
-                EventRecord(
-                    id=f"ff-{idx}",
-                    media_id=item.id,
-                    run_id="first_frame_screen",
-                    category=d.category,
-                    raw_label=d.raw_label,
-                    start_s=0.0,
-                    end_s=min(item.duration_s, 0.5),
-                    confidence=d.confidence,
-                    source_model="nudenet_320n",
-                    tracked_regions=[
-                        TrackedBox(timestamp_s=0.0, x=bx, y=by, w=bw, h=bh, confidence=d.confidence)
-                    ],
-                    review_status=ReviewStatus.CONFIRMED,
-                    metadata=meta,
-                )
-            )
+    @app.get("/api/media/{media_id}/lookahead-status")
+    def get_progressive_lookahead_status(
+        media_id: str,
+        t: float = Query(default=0.0, ge=0.0),
+        buffer_s: float = Query(default=4.0, ge=0.5, le=30.0),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        return progressive_manager.get_status(database, item, position_s=t, buffer_s=buffer_s)
 
-        man = compile_edit_manifest(item, temp_events, policy)
-        return {
-            "flagged": len(man.visual_ops) > 0 or len(man.skip_intervals) > 0,
-            "visual_ops": [op.model_dump() for op in man.visual_ops],
-            "skip_first_frame": len(man.skip_intervals) > 0,
-            "latency_ms": round((_time.perf_counter() - t0) * 1000.0, 1),
-        }
+    @app.post("/api/media/{media_id}/lookahead/cancel")
+    def cancel_progressive_lookahead(
+        media_id: str,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _check_token(x_veil_token)
+        progressive_manager.cancel_for_media(media_id)
+        return {"cancelled": True, "media_id": media_id}
 
     @app.get("/api/media/{media_id}/preview")
     def get_preview(
@@ -737,7 +787,8 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         if not item:
             raise HTTPException(status_code=404, detail="Media item not found")
 
-        job = job_registry.start_job("analysis", job_id=req.job_id)
+        progressive_manager.cancel_for_media(media_id)
+        job = job_registry.start_job("analysis", job_id=req.job_id, stage="Preparing media", total_duration_s=item.duration_s)
         try:
             use_shared = len(req.detector_ids) >= 2 and "synthetic_marker" not in req.detector_ids
             runner_fn = run_shared_visual_and_parallel_audio if use_shared else run_analysis
@@ -749,7 +800,9 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
                 job_id=job.job_id,
             )
             status = "cancelled" if job.cancel_event.is_set() else "completed"
-            job_registry.finish_job(job.job_id, status)
+            all_cached = bool(runs) and all(r.cached for r in runs)
+            cache_status = "cached" if all_cached else ("partial" if status == "cancelled" else "fresh")
+            job_registry.finish_job(job.job_id, status, cache_status=cache_status)
         except KeyError as exc:
             job_registry.finish_job(job.job_id, "failed", str(exc))
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -761,6 +814,7 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         coverage = compute_coverage_report(item, all_runs, events)
         return {
             "job_id": job.job_id,
+            "cache_status": cache_status,
             "runs": [r.model_dump() for r in runs],
             "events": [e.model_dump() for e in events],
             "coverage": coverage.model_dump(),
@@ -818,6 +872,94 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         _check_token(x_veil_token)
         return database.list_policies()
 
+    @app.post("/api/policies", response_model=PolicyRecord)
+    def create_policy(
+        req: PolicyCreateRequest,
+        x_veil_token: str | None = Header(default=None),
+    ) -> PolicyRecord:
+        _check_token(x_veil_token)
+        clean_name = req.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Profile name cannot be empty")
+        existing_all = database.list_policies()
+        if any(p.name.strip().lower() == clean_name.lower() for p in existing_all):
+            raise HTTPException(status_code=409, detail=f"A profile named '{clean_name}' already exists")
+        src = database.get_policy(req.clone_from_id or "default") or database.get_policy("default")
+        assert src is not None
+        slug = "".join(ch if ch.isalnum() else "_" for ch in clean_name.lower()).strip("_") or "profile"
+        pid = slug
+        if database.get_policy(pid):
+            pid = f"{slug}_{uuid.uuid4().hex[:6]}"
+        pol = PolicyRecord(id=pid, name=clean_name, rules=src.rules, updated_at=utc_now(), is_builtin=False)
+        return database.save_policy(pol)
+
+    @app.patch("/api/policies/{policy_id}", response_model=PolicyRecord)
+    def rename_policy(
+        policy_id: str,
+        req: PolicyRenameRequest,
+        x_veil_token: str | None = Header(default=None),
+    ) -> PolicyRecord:
+        _check_token(x_veil_token)
+        existing = database.get_policy(policy_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Profile not found")
+        if existing.is_builtin:
+            raise HTTPException(status_code=400, detail="Built-in presets cannot be renamed; duplicate it instead")
+        clean_name = req.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Profile name cannot be empty")
+        if any(p.id != policy_id and p.name.strip().lower() == clean_name.lower() for p in database.list_policies()):
+            raise HTTPException(status_code=409, detail=f"A profile named '{clean_name}' already exists")
+        existing.name = clean_name
+        existing.updated_at = utc_now()
+        return database.save_policy(existing)
+
+    @app.post("/api/policies/{policy_id}/duplicate", response_model=PolicyRecord)
+    def duplicate_policy(
+        policy_id: str,
+        req: PolicyRenameRequest | None = None,
+        x_veil_token: str | None = Header(default=None),
+    ) -> PolicyRecord:
+        _check_token(x_veil_token)
+        src = database.get_policy(policy_id)
+        if not src:
+            raise HTTPException(status_code=404, detail="Source profile not found")
+        existing_names = {p.name.strip().lower() for p in database.list_policies()}
+        base_name = (req.name.strip() if (req and req.name.strip()) else f"{src.name} Copy")
+        candidate = base_name
+        n = 2
+        while candidate.lower() in existing_names:
+            candidate = f"{base_name} {n}"
+            n += 1
+        pid = f"{policy_id}_copy_{uuid.uuid4().hex[:5]}"
+        pol = PolicyRecord(id=pid, name=candidate, rules=src.rules, updated_at=utc_now(), is_builtin=False)
+        return database.save_policy(pol)
+
+    @app.delete("/api/policies/{policy_id}")
+    def delete_policy(
+        policy_id: str,
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        try:
+            ok = database.delete_policy(policy_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=404, detail="Profile not found")
+        return {"deleted": True, "policy_id": policy_id}
+
+    @app.post("/api/policies/{policy_id}/reset", response_model=PolicyRecord)
+    def reset_policy(
+        policy_id: str,
+        x_veil_token: str | None = Header(default=None),
+    ) -> PolicyRecord:
+        _check_token(x_veil_token)
+        try:
+            return database.reset_builtin_policy(policy_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.put("/api/policies/{policy_id}", response_model=PolicyRecord)
     def update_policy(
         policy_id: str,
@@ -826,12 +968,15 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     ) -> PolicyRecord:
         _check_token(x_veil_token)
         existing = database.get_policy(policy_id)
-        name = req.name or (existing.name if existing else policy_id)
+        name = (req.name or (existing.name if existing else policy_id)).strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Profile name cannot be empty")
         policy = PolicyRecord(
             id=policy_id,
             name=name,
             rules=req.rules,
             updated_at=utc_now(),
+            is_builtin=existing.is_builtin if existing else False,
         )
         return database.save_policy(policy)
 
