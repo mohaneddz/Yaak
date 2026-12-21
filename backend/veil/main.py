@@ -93,9 +93,9 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     required_token = api_token if api_token is not None else os.environ.get("VEIL_API_TOKEN")
 
     app = FastAPI(
-        title="Veil Local API",
+        title="Yaak Local API",
         version=__version__,
-        description="Local-first, loopback-only API for Veil AI media filtering.",
+        description="Local-first, loopback-only API for Yaak AI media filtering.",
     )
 
     app.add_middleware(
@@ -108,7 +108,17 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
 
     @app.middleware("http")
     async def add_pna_header(request: Request, call_next):
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            from fastapi.responses import JSONResponse
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": f"{type(exc).__name__}: {exc}"},
+            )
+            origin = request.headers.get("origin")
+            if origin and origin in ALLOWED_ORIGINS:
+                response.headers["Access-Control-Allow-Origin"] = origin
         if request.headers.get("access-control-request-private-network") == "true" or request.headers.get("origin", "").endswith("tauri.localhost"):
             response.headers["Access-Control-Allow-Private-Network"] = "true"
         return response

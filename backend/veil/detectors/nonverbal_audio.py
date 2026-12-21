@@ -4,7 +4,10 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 import numpy as np
-import torch
+try:
+    import torch
+except ImportError:  # Core-only install without optional PyTorch
+    torch = None  # type: ignore[assignment]
 
 from veil.detectors.clap_ipa_kws import load_audio_16k_mono
 from veil.models import CapabilityStatus, DetectorInfo, EventRecord, ReviewStatus

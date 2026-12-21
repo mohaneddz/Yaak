@@ -1,3 +1,3 @@
 """Veil — Local-first, configurable AI media censorship backend."""
 
-__version__ = "0.5.0"
+__version__ = "1.0.0"

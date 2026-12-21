@@ -8,9 +8,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    _NN_BASE = nn.Module
+except ImportError:  # Core-only install without optional PyTorch
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+    F = None  # type: ignore[assignment]
+    _NN_BASE = object
 
 from veil.detectors.profanity_lexicon import (
     CONFUSABLE_INNOCENT_IPA,
@@ -32,7 +39,7 @@ def _mean_pool(hidden_states: torch.Tensor, attention_mask: torch.Tensor | None)
     return hidden_states.mean(dim=1)
 
 
-class ClapIpaPhoneEncoder(nn.Module):
+class ClapIpaPhoneEncoder(_NN_BASE):
     """Lightweight BERT-based IPA phoneme encoder matching anyspeech/clap-ipa-*-phone."""
 
     def __init__(self, config: Any) -> None:
@@ -70,7 +77,7 @@ class ClapIpaPhoneEncoder(nn.Module):
         return model
 
 
-class ClapIpaSpeechEncoder(nn.Module):
+class ClapIpaSpeechEncoder(_NN_BASE):
     """Whisper-encoder-based acoustic feature extractor matching anyspeech/clap-ipa-*-speech."""
 
     def __init__(self, config: Any) -> None:
