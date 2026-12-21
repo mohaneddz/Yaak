@@ -5,57 +5,32 @@ interface VeilEmblemProps {
 }
 
 /**
- * Abstract veiled-eye emblem: delicate almond eye contour softly draped by
- * translucent lilac-ivory veil curves.
+ * Veil geometric veiled-eye emblem (#17131F ink squircle, #C4ADE7 lilac eye & veil, #9276BC deep lilac layer).
  */
 export const VeilEmblem: React.FC<VeilEmblemProps> = ({ size = 34 }) => (
   <svg
     width={size}
     height={size}
-    viewBox="0 0 48 48"
-    fill="none"
+    viewBox="0 0 256 256"
     xmlns="http://www.w3.org/2000/svg"
     aria-label="Veil emblem"
   >
-    <defs>
-      <linearGradient id="veilRibbon" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#F2ECE4" stopOpacity="0.9" />
-        <stop offset="55%" stopColor="#B99EE2" stopOpacity="0.55" />
-        <stop offset="100%" stopColor="#856BB0" stopOpacity="0.1" />
-      </linearGradient>
-      <radialGradient id="eyeIris" cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stopColor="#F2ECE4" stopOpacity="0.95" />
-        <stop offset="55%" stopColor="#B99EE2" stopOpacity="0.7" />
-        <stop offset="100%" stopColor="#191521" stopOpacity="0.9" />
-      </radialGradient>
-    </defs>
-
-    {/* Outer abstract eye contour */}
+    <rect x="4" y="4" width="248" height="248" rx="58" fill="#17131F" />
     <path
-      d="M7 24C12.2 15.8 18.2 12.2 24 12.2C29.8 12.2 35.8 15.8 41 24C35.8 32.2 29.8 35.8 24 35.8C18.2 35.8 12.2 32.2 7 24Z"
-      stroke="#B99EE2"
-      strokeOpacity="0.55"
-      strokeWidth="1.25"
+      d="M36 128 C78 65 178 65 220 128 C178 191 78 191 36 128Z"
+      fill="none"
+      stroke="#C4ADE7"
+      strokeWidth="10"
     />
-
-    {/* Iris & pupil */}
-    <circle cx="24" cy="24" r="6.5" fill="url(#eyeIris)" />
-    <circle cx="24" cy="24" r="2.6" fill="#0A080D" />
-    <circle cx="22.3" cy="22.4" r="1" fill="#F2ECE4" fillOpacity="0.9" />
-
-    {/* Draped translucent veil curves */}
+    <circle cx="112" cy="128" r="29" fill="#C4ADE7" />
+    <circle cx="112" cy="128" r="11" fill="#17131F" />
     <path
-      d="M5 14C14 9 29 10 43 20C36 27 25 36 12 42"
-      stroke="url(#veilRibbon)"
-      strokeWidth="1.6"
-      strokeLinecap="round"
+      d="M142 82 C110 112 173 145 142 174 C179 168 205 150 220 128 C201 101 173 87 142 82Z"
+      fill="#C4ADE7"
     />
     <path
-      d="M11 8C20 13 30 16 42 15"
-      stroke="#F2ECE4"
-      strokeOpacity="0.32"
-      strokeWidth="1"
-      strokeLinecap="round"
+      d="M158 86 C139 116 188 141 158 170 C184 161 207 146 220 128 C204 107 182 93 158 86Z"
+      fill="#9276BC"
     />
   </svg>
 );
