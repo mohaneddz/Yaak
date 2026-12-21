@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { UnscannedBehavior } from "../components/CinemaViewport";
+import { DependencyManager } from "../components/DependencyManager";
 import type { AnalysisMode, AppSettings, DetectorInfo, SystemDiagnostics, ViewingProtectionMode } from "../types";
 import { formatBytes } from "../utils/format";
 
@@ -52,6 +53,7 @@ interface SettingsViewProps {
   onChangeAppSettings: (patch: Partial<AppSettings>) => void;
   onChangeSettings: (patch: Partial<AnalysisSettings>) => void;
   onAnalysisCacheCleared?: () => void;
+  onBackendReady?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -64,6 +66,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeAppSettings,
   onChangeSettings,
   onAnalysisCacheCleared,
+  onBackendReady,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [diag, setDiag] = useState<SystemDiagnostics | null>(null);
@@ -561,6 +564,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {cacheNotice && <div className="status-pill-subtle" style={{ alignSelf: "flex-start" }}>{cacheNotice}</div>}
           </section>
         )}
+
+        {/* Remote One-by-One Dependency Manager (Standalone Desktop Installer) */}
+        <section className="surface-block stack" style={{ gap: 12 }}>
+          <DependencyManager onBackendReady={onBackendReady} />
+        </section>
 
         {/* System Diagnostics */}
         {diag && (

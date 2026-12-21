@@ -296,7 +296,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   className="btn-danger"
                   disabled={busy}
                   onClick={() => setConfirmClear(true)}
-                  title="Remove all entries from the Veil library (original video files are never deleted)"
+                  title="Remove all entries from the Yaak library (original video files are never deleted)"
                   style={{ fontSize: 12, padding: "5px 9px" }}
                 >
                   <span className="row" style={{ gap: 5 }}>

@@ -1513,6 +1513,37 @@ select:focus {
 }
 
 /* Unsaved & preset pills in Profiles header */
+@keyframes veilSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: veilSpin 1s linear infinite;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.dot.ok {
+  background: var(--state-ready);
+  box-shadow: 0 0 0 3px rgba(196, 173, 231, 0.16);
+}
+
+.dot.pending {
+  background: transparent;
+  border: 1.5px solid var(--state-pending);
+}
+
 .status-pill-subtle {
   display: inline-flex;
   align-items: center;

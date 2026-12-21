@@ -13,7 +13,7 @@ export const VeilEmblem: React.FC<VeilEmblemProps> = ({ size = 34 }) => (
     height={size}
     viewBox="0 0 256 256"
     xmlns="http://www.w3.org/2000/svg"
-    aria-label="Veil emblem"
+    aria-label="Yaak emblem"
   >
     <rect x="4" y="4" width="248" height="248" rx="58" fill="#17131F" />
     <path

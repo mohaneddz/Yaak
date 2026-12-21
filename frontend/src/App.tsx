@@ -15,6 +15,11 @@ import {
   type SubtitleCue,
   type UnscannedBehavior,
 } from "./components/CinemaViewport";
+import {
+  DependencyManager,
+  isTauriDesktop,
+  type DependenciesOverview,
+} from "./components/DependencyManager";
 import { MultitrackTimeline } from "./components/MultitrackTimeline";
 import { StudioInspector } from "./components/StudioInspector";
 import { VeilEmblem } from "./components/VeilEmblem";
@@ -151,6 +156,8 @@ export default function App() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobProgress, setJobProgress] = useState<JobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsFirstRunSetup, setNeedsFirstRunSetup] = useState(false);
+  const [bootstrapNonce, setBootstrapNonce] = useState(0);
 
   // Poll live backend job progress while an analysis/export job is active
   useEffect(() => {
@@ -317,10 +324,26 @@ export default function App() {
     [appSettings.viewing_protection_mode, appSettings.lookahead_window_s, analysisSettings.sampleFps],
   );
 
-  // Initial bootstrap with automatic retry while local backend warms up
+  // Initial bootstrap with automatic First-Run Setup detection on clean desktop installs
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      if (isTauriDesktop()) {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const depStatus = await invoke<DependenciesOverview>("get_dependencies_status");
+          if (cancelled) return;
+          if (!depStatus.core_ready) {
+            setNeedsFirstRunSetup(true);
+            setError(null);
+            return;
+          }
+          setNeedsFirstRunSetup(false);
+        } catch {
+          // fall through to health check
+        }
+      }
+
       let lastErr: unknown = null;
       for (let attempt = 0; attempt < 25; attempt++) {
         if (cancelled) return;
@@ -334,6 +357,7 @@ export default function App() {
           ]);
           if (cancelled) return;
           setError(null);
+          setNeedsFirstRunSetup(false);
           setHealth(h);
           setDetectors(d.detectors);
           setMediaList(m);
@@ -368,13 +392,14 @@ export default function App() {
         }
       }
       if (!cancelled) {
-        setError(lastErr instanceof Error ? lastErr.message : "Failed to reach local Veil backend.");
+        if (isTauriDesktop()) setNeedsFirstRunSetup(true);
+        setError(lastErr instanceof Error ? lastErr.message : "Failed to reach local Yaak backend.");
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [loadMediaContext]);
+  }, [loadMediaContext, bootstrapNonce]);
 
   const refreshManifest = useCallback(
     async (mediaId: string, policyId = activePolicyId) => {
@@ -878,7 +903,7 @@ export default function App() {
         <button
           className="rail-emblem"
           onClick={() => setView("studio")}
-          title="veil."
+          title="yaak."
         >
           <VeilEmblem size={36} />
         </button>
@@ -931,7 +956,7 @@ export default function App() {
       <div className="veil-main">
         <header className="topbar" data-tauri-drag-region>
           <div className="topbar-left" data-tauri-drag-region>
-            <span className="wordmark" data-tauri-drag-region>veil.</span>
+            <span className="wordmark" data-tauri-drag-region>yaak.</span>
             <span className="topbar-divider" data-tauri-drag-region />
             <span className="view-label" data-tauri-drag-region>{VIEW_LABELS[view]}</span>
             {activeMedia && view === "studio" && (
@@ -1023,7 +1048,21 @@ export default function App() {
           </div>
         )}
 
-        {/* Active View */}
+        {/* Active View (or First-Run Local Setup wizard on fresh PCs) */}
+        {needsFirstRunSetup ? (
+          <DependencyManager
+            onboarding
+            onBackendReady={() => {
+              setNeedsFirstRunSetup(false);
+              setBootstrapNonce((n) => n + 1);
+            }}
+            onDismissOnboarding={() => {
+              setNeedsFirstRunSetup(false);
+              setBootstrapNonce((n) => n + 1);
+            }}
+          />
+        ) : (
+          <>
         {view === "library" && (
           <LibraryView
             mediaList={mediaList}
@@ -1220,7 +1259,10 @@ export default function App() {
                 void loadMediaContext(activeMedia, activePolicyId, "unfiltered");
               }
             }}
+            onBackendReady={() => setBootstrapNonce((n) => n + 1)}
           />
+        )}
+          </>
         )}
       </div>
 
