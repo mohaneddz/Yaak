@@ -199,21 +199,32 @@ class WhisperProfanityDetector:
             return self._model
         from faster_whisper import WhisperModel
 
-        # Try CUDA if requested/auto, otherwise cleanly fall back to CPU int8
-        if self.device in ("cuda", "auto"):
+        # Prefer local cached weights first (100% offline, avoids HF Hub SSL/network failures)
+        for local_only in (True, False):
+            if self.device in ("cuda", "auto"):
+                try:
+                    self._model = WhisperModel(
+                        self.model_size,
+                        device="cuda",
+                        compute_type="float16" if self.compute_type == "auto" else self.compute_type,
+                        local_files_only=local_only,
+                    )
+                    self._active_device = "cuda"
+                    return self._model
+                except Exception:
+                    pass
             try:
                 self._model = WhisperModel(
                     self.model_size,
-                    device="cuda",
-                    compute_type="float16" if self.compute_type == "auto" else self.compute_type,
+                    device="cpu",
+                    compute_type="int8",
+                    local_files_only=local_only,
                 )
-                self._active_device = "cuda"
+                self._active_device = "cpu (int8)"
                 return self._model
             except Exception:
-                pass
-
-        self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
-        self._active_device = "cpu (int8)"
+                if not local_only:
+                    raise
         return self._model
 
     def transcribe_audio(self, wav_path: Path) -> list[TranscribedSegment]:

@@ -126,8 +126,12 @@ class NonVerbalAudioAdapter:
             self.device_preference in ("auto", "cuda") and torch.cuda.is_available()
         )
         dev = "cuda" if use_cuda else "cpu"
-        self._extractor = ASTFeatureExtractor.from_pretrained(self.MODEL_REPO)
-        self._model = ASTForAudioClassification.from_pretrained(self.MODEL_REPO)
+        try:
+            self._extractor = ASTFeatureExtractor.from_pretrained(self.MODEL_REPO, local_files_only=True)
+            self._model = ASTForAudioClassification.from_pretrained(self.MODEL_REPO, local_files_only=True)
+        except Exception:
+            self._extractor = ASTFeatureExtractor.from_pretrained(self.MODEL_REPO)
+            self._model = ASTForAudioClassification.from_pretrained(self.MODEL_REPO)
         self._model.eval().to(dev)
         if use_cuda:
             self._model = self._model.half()
