@@ -305,3 +305,22 @@ Source: `The.Uprising.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir.mkv` (1080p 10
 - Tested blind NudeNet person-cropping and zero-shot MobileCLIP2-S0 on distant/small shirtless torso clips (`ho_10_torso_calisthenics.mp4`, `09_torso_boxing.mp4`) vs clothed negatives (`21_neg_sports`, `ho_18_neg_office`, `ho_20_neg_soccer`).
 - Blind person-cropping gave `0/12 -> 0/12` recall gain on calisthenics/boxing while adding `+1/12` false positive on clothed sports; MobileCLIP2-S0 margins were negative (`-0.013` / `-0.016`) vs `+0.004` on clothed sports.
 - **Decision:** Rejected (`enable_multiscale_crop=False`) rather than shipping an unvalidated heuristic that increases false censorship.
+
+---
+
+## v0.10.0 Hierarchical Scene Intelligence & Censorship Reliability (`2026-12-21`)
+
+Full forensic traces, raw metrics JSON, and dark-ink HTML dashboard archived at `D:\Downloads\Tests\VEIL\Reliability\` (`05_Reports/reliability_v010_dashboard.html`). All analysis of `pe984dsa.mp4` remained strictly local with zero uncensored frames exported.
+
+### 1. v0.9.0 vs v0.10.0 Regression Intervals (`pe984dsa.mp4`: `08:22`, `11:00`, `11:17`, `11:20`)
+| Window | v0.9 Scene Persistence | v0.10 Scene Persistence | v0.9 Max Step Shrink | v0.10 Max Step Shrink | v0.9 Area Ratio | v0.10 Area Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| `08:22` | `0` | **`1`** | `-15.4%` | **`-4.8%`** | `1.84×` | **`1.38×`** |
+| `11:00` | `0` | **`1`** | `-23.0%` | **`-4.5%`** | `20.86×` | **`6.78×`** |
+| `11:17` | `0` | **`1`** | `-67.6%` | **`-4.9%`** | `26.59×` | **`1.87×`** |
+| `11:20` | `0` | **`1`** | `-67.6%` | **`-7.7%`** | `26.59×` | **`2.10×`** |
+
+- **Scene Persistence:** `0/4` → **`4/4`** regression windows covered by continuous shot-bounded `sexual_activity` events.
+- **Canonical Mask Composition @ `11:17`:** Eliminated **`4 → 0`** redundant stacked visual ops inside the skipped explicit scene (and suppresses region blurs whenever an equal-or-stronger full-frame blackout/opaque op is active).
+- **Non-Explicit Negative Control Guardrail:** **`0`** false `sexual_activity` promotions across all 7 non-explicit clips (`07_swimwear_beach.mp4`, `11_profanity_clear_kitchen.mp4`, `03_kissing_cinema.mp4`, `02_kissing_sunset.mp4`, `01_kissing_wedding.mp4`, `Better.Call.Saul.S01E01`, `synthetic_test.mp4`).
+- **Playback Speed Sync (`1×`, `1.25×`, `2×`, `4×`):** Direct `requestVideoFrameCallback` local PTS tracking + adaptive onset lead (`45–240 ms`) covers `>= 1` full frame ahead across all playback speeds.

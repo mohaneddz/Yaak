@@ -46,3 +46,6 @@
 - [x] **v0.9.0:** Context-sensitive Profiles & Viewing Rules with single-line profile CRUD header, `Ctrl+S` save, and built-in preset protection
 - [x] **v0.9.0:** Persisted `Use cached` toggle, explicit versioned cache keys, manual-edit-preserving cache clear, and real instrumented stage/ETA progress
 - [x] **v0.9.0:** 3-mode Viewing Protection (`Unfiltered preview`, `Screen current frame` exact-PTS, `Protected playback` async lookahead with seek reprioritization)
+- [x] **v0.10.0:** Hierarchical scene intelligence (`sexual_activity` persistence across dropouts, `conservative_scene_protection` profile toggle, 0 false promotions on benign controls)
+- [x] **v0.10.0:** Asymmetric mask smoothing (immediate expansion, slow contraction), selective COCO 17-keypoint pose fallback, and `6–12 FPS` boundary refinement
+- [x] **v0.10.0:** Unified canonical mask composition across manifest, FFmpeg renderer, and live WebView player + speed-compensated `1×–4×` playback sync + borderless watching
