@@ -33,6 +33,8 @@ interface CinemaViewportProps {
   coverage: CoverageReport | null;
   safePreview: boolean;
   unscannedBehavior?: UnscannedBehavior;
+  screeningFirstFrame?: boolean;
+  firstFrameOps?: EditManifest["visual_ops"];
   subtitleCues?: SubtitleCue[];
   /** When provided, plays a pre-rendered, cached filtered MP4 (Strict Viewing Mode) where leaks are impossible. */
   strictStreamUrl?: string | null;
@@ -52,6 +54,8 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   coverage,
   safePreview,
   unscannedBehavior = "show",
+  screeningFirstFrame = false,
+  firstFrameOps = [],
   subtitleCues = [],
   strictStreamUrl = null,
   onToggleSafePreview,
@@ -344,9 +348,13 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     }
   };
 
-  const activeVisualOps =
+  const manifestVisualOps =
     manifest?.visual_ops.filter((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s) ??
     [];
+  const activeVisualOps =
+    manifestVisualOps.length > 0
+      ? manifestVisualOps
+      : firstFrameOps.filter((op) => currentTimeS >= op.start_s && currentTimeS <= op.end_s);
 
   const resolveOpTarget = (op: EditManifest["visual_ops"][number]) =>
     op.target ??
@@ -379,6 +387,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         ) ?? null
       : null;
 
+  const firstFrameBlurring = !isStrictMode && screeningFirstFrame && currentTimeS <= 0.35;
   const unscannedBlur = !isStrictMode && inUnanalyzed && unscannedBehavior === "blur";
   const unscannedCover = !isStrictMode && inUnanalyzed && unscannedBehavior === "cover";
   const opaqueCurtainActive =
@@ -514,7 +523,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     <div className="viewport-stage">
       <div
         ref={frameRef}
-        className={`cinema-frame ${safePreview || fullFrameBlur || unscannedBlur ? "safe-blurred" : ""}`}
+        className={`cinema-frame ${safePreview || fullFrameBlur || unscannedBlur || firstFrameBlurring ? "safe-blurred" : ""}`}
       >
         <video
           ref={videoRef}
@@ -621,8 +630,14 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         )}
 
         {/* Concise status badges only when relevant (no redundant Safe Preview pill) */}
-        {(isStrictMode || inUnanalyzed) && (
+        {(isStrictMode || inUnanalyzed || firstFrameBlurring) && (
           <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8 }}>
+            {firstFrameBlurring && (
+              <div className="viewport-pill" title="Screening initial frame before revealing video">
+                <Shield size={12} />
+                <span>Screening first frame…</span>
+              </div>
+            )}
             {isStrictMode && (
               <div
                 className="viewport-pill"

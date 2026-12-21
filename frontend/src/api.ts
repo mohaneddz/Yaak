@@ -125,6 +125,15 @@ export const api = {
       }),
     }),
   getCoverage: (mediaId: string) => apiFetch<CoverageReport>(`/api/media/${mediaId}/coverage`),
+  screenFirstFrame: (mediaId: string, policyId = "default") =>
+    apiFetch<{
+      flagged: boolean;
+      visual_ops: EditManifest["visual_ops"];
+      skip_first_frame: boolean;
+      latency_ms: number;
+    }>(`/api/media/${mediaId}/screen-first-frame?policy_id=${encodeURIComponent(policyId)}`, {
+      method: "POST",
+    }),
   getJob: (jobId: string) => apiFetch<JobStatus>(`/api/jobs/${jobId}`),
   cancelJob: (jobId: string) =>
     apiFetch<{ job_id: string; status: string; cancelled: boolean }>(`/api/jobs/${jobId}/cancel`, {

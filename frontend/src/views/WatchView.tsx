@@ -14,6 +14,8 @@ interface WatchViewProps {
   activePolicyId: string;
   safePreview: boolean;
   unscannedBehavior: UnscannedBehavior;
+  screeningFirstFrame?: boolean;
+  firstFrameOps?: EditManifest["visual_ops"];
   subtitleCues: SubtitleCue[];
   onSelectPolicy: (policyId: string) => void;
   onToggleSafePreview: (next: boolean) => void;
@@ -33,6 +35,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
   activePolicyId,
   safePreview,
   unscannedBehavior,
+  screeningFirstFrame = false,
+  firstFrameOps = [],
   subtitleCues,
   onSelectPolicy,
   onToggleSafePreview,
@@ -201,6 +205,8 @@ export const WatchView: React.FC<WatchViewProps> = ({
             coverage={coverage}
             safePreview={safePreview}
             unscannedBehavior={unscannedBehavior}
+            screeningFirstFrame={screeningFirstFrame}
+            firstFrameOps={firstFrameOps}
             subtitleCues={subtitleCues}
             strictStreamUrl={strictStreamUrl}
             onToggleSafePreview={onToggleSafePreview}

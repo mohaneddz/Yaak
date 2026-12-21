@@ -100,6 +100,23 @@ export default function App() {
       // ignore
     }
   };
+  const [screenFirstFrame, setScreenFirstFrame] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("veil_screen_first_frame") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const handleChangeScreenFirstFrame = (next: boolean) => {
+    setScreenFirstFrame(next);
+    try {
+      localStorage.setItem("veil_screen_first_frame", next ? "true" : "false");
+    } catch {
+      // ignore
+    }
+  };
+  const [screeningFirstFrame, setScreeningFirstFrame] = useState(false);
+  const [firstFrameOps, setFirstFrameOps] = useState<EditManifest["visual_ops"]>([]);
   const [safePreview, setSafePreview] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
@@ -155,13 +172,17 @@ export default function App() {
   const activeCoverage = activeMedia ? coverageMap[activeMedia.id] ?? null : null;
 
   const loadMediaContext = useCallback(
-    async (item: MediaItem, policyId: string) => {
+    async (item: MediaItem, policyId: string, shouldScreenFirstFrame = false) => {
       setActiveMedia(item);
       setCurrentTimeS(0);
       setSelectedEventId(null);
       setExportResult(null);
       setWaveformPeaks([]);
       setSubtitleCues([]);
+      setFirstFrameOps([]);
+      if (shouldScreenFirstFrame) {
+        setScreeningFirstFrame(true);
+      }
       const [evs, man, cov, wf, subs] = await Promise.all([
         api.listEvents(item.id),
         api.getManifest(item.id, policyId),
@@ -174,6 +195,24 @@ export default function App() {
       setCoverageMap((prev) => ({ ...prev, [item.id]: cov }));
       setWaveformPeaks(wf.peaks);
       setSubtitleCues(subs.cues);
+
+      if (shouldScreenFirstFrame) {
+        if (cov.fully_analyzed) {
+          setScreeningFirstFrame(false);
+        } else {
+          api
+            .screenFirstFrame(item.id, policyId)
+            .then((res) => {
+              setFirstFrameOps(res.visual_ops ?? []);
+            })
+            .catch(() => {
+              setFirstFrameOps([]);
+            })
+            .finally(() => {
+              setScreeningFirstFrame(false);
+            });
+        }
+      }
     },
     [],
   );
@@ -317,7 +356,7 @@ export default function App() {
     try {
       const item = await api.ingestMedia(filePathInput.trim(), subtitlePathInput.trim());
       setMediaList((prev) => [item, ...prev.filter((m) => m.id !== item.id)]);
-      await loadMediaContext(item, activePolicyId);
+      await loadMediaContext(item, activePolicyId, screenFirstFrame);
       setFilePathInput("");
       setSubtitlePathInput("");
       setOpenMediaModal(false);
@@ -349,7 +388,15 @@ export default function App() {
         job_id: jid,
       });
       setEvents(res.events);
+      setFirstFrameOps([]);
+      setScreeningFirstFrame(false);
       setCoverageMap((prev) => ({ ...prev, [activeMedia.id]: res.coverage }));
+      const refreshedList = await api.listMedia().catch(() => null);
+      if (refreshedList) {
+        setMediaList(refreshedList);
+        const updated = refreshedList.find((m) => m.id === activeMedia.id);
+        if (updated) setActiveMedia(updated);
+      }
       await refreshManifest(activeMedia.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Analysis failed");
@@ -808,11 +855,11 @@ export default function App() {
             busy={!!busy}
             onOpenMediaModal={() => setOpenMediaModal(true)}
             onSelectForStudio={async (item) => {
-              await loadMediaContext(item, activePolicyId);
+              await loadMediaContext(item, activePolicyId, screenFirstFrame);
               setView("studio");
             }}
             onSelectForWatch={async (item, resumeAt) => {
-              await loadMediaContext(item, activePolicyId);
+              await loadMediaContext(item, activePolicyId, screenFirstFrame);
               if (resumeAt && resumeAt > 0) setCurrentTimeS(resumeAt);
               setView("watch");
             }}
@@ -836,6 +883,8 @@ export default function App() {
             activePolicyId={activePolicyId}
             safePreview={safePreview}
             unscannedBehavior={unscannedBehavior}
+            screeningFirstFrame={screeningFirstFrame}
+            firstFrameOps={firstFrameOps}
             subtitleCues={subtitleCues}
             onSelectPolicy={handleSelectPolicy}
             onToggleSafePreview={setSafePreview}
@@ -859,6 +908,8 @@ export default function App() {
                     coverage={activeCoverage}
                     safePreview={safePreview}
                     unscannedBehavior={unscannedBehavior}
+                    screeningFirstFrame={screeningFirstFrame}
+                    firstFrameOps={firstFrameOps}
                     subtitleCues={subtitleCues}
                     onToggleSafePreview={setSafePreview}
                     onTimeUpdate={setCurrentTimeS}
@@ -950,7 +1001,9 @@ export default function App() {
             settings={analysisSettings}
             health={health}
             unscannedBehavior={unscannedBehavior}
+            screenFirstFrame={screenFirstFrame}
             onChangeUnscannedBehavior={handleChangeUnscannedBehavior}
+            onChangeScreenFirstFrame={handleChangeScreenFirstFrame}
             onChangeSettings={(patch) =>
               setAnalysisSettings((prev) => ({ ...prev, ...patch }))
             }

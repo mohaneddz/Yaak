@@ -47,7 +47,9 @@ interface SettingsViewProps {
   settings: AnalysisSettings;
   health: { version: string; local_only: boolean } | null;
   unscannedBehavior: UnscannedBehavior;
+  screenFirstFrame: boolean;
   onChangeUnscannedBehavior: (next: UnscannedBehavior) => void;
+  onChangeScreenFirstFrame: (next: boolean) => void;
   onChangeSettings: (patch: Partial<AnalysisSettings>) => void;
 }
 
@@ -56,7 +58,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   health,
   unscannedBehavior,
+  screenFirstFrame,
   onChangeUnscannedBehavior,
+  onChangeScreenFirstFrame,
   onChangeSettings,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -157,6 +161,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div
+            className="row"
+            style={{
+              justifyContent: "space-between",
+              paddingTop: 10,
+              borderTop: "1px solid var(--border-subtle)",
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 500, fontSize: 13 }}>
+                Always analyze first frame before loading
+              </div>
+              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                Briefly blurs only frame 0 while screening it (~80 ms). Unveils immediately if clean,
+                or applies your active viewing rule to frame 0 before showing it.
+              </div>
+            </div>
+            <label className="veil-switch" aria-label="Always analyze first frame before loading">
+              <input
+                type="checkbox"
+                checked={screenFirstFrame}
+                onChange={(e) => onChangeScreenFirstFrame(e.target.checked)}
+              />
+              <span className="switch-track">
+                <span className="switch-thumb" />
+              </span>
+              <span>{screenFirstFrame ? "Enabled" : "Off"}</span>
+            </label>
           </div>
         </section>
 

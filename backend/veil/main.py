@@ -336,6 +336,87 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         events = database.list_events(media_id)
         return compute_coverage_report(item, runs, events)
 
+    @app.post("/api/media/{media_id}/screen-first-frame")
+    def screen_first_frame(
+        media_id: str,
+        policy_id: str = Query(default="default"),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Fast (~80ms) frame-0 safety check before unveiling a newly loaded clip."""
+        import time as _time
+        import cv2
+        from veil.detectors.registry import get_person_segmenter, get_visual_detector
+        from veil.models import EventRecord, ReviewStatus, TrackedBox
+        from veil.processing.person_tracker import _body_box_from_person
+
+        _check_token(x_veil_token)
+        item = database.get_media(media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media item not found")
+        if not Path(item.file_path).exists():
+            raise HTTPException(status_code=404, detail="Source media file not found on disk")
+        policy = database.get_policy(policy_id) or database.get_policy("default")
+        assert policy is not None
+
+        t0 = _time.perf_counter()
+        cap = cv2.VideoCapture(item.file_path)
+        ok, frame = cap.read()
+        cap.release()
+        if not ok or frame is None:
+            return {"flagged": False, "visual_ops": [], "latency_ms": round((_time.perf_counter() - t0) * 1000.0, 1)}
+
+        nn = get_visual_detector("nudenet_320n")
+        dets = nn.detect_frame(frame, timestamp_s=0.0, frame_index=0, min_confidence=0.28)
+        if dets:
+            try:
+                pseg = get_person_segmenter("ssdlite")
+                pseg.elevate_detections_to_persons(frame, dets, item.width, item.height)
+            except Exception:
+                pass
+
+        temp_events: list[EventRecord] = []
+        for idx, d in enumerate(dets):
+            if d.box is None:
+                continue
+            bx, by, bw, bh = d.box
+            pbox = d.metadata.get("person_box")
+            meta: dict[str, Any] = {"first_frame_screen": True}
+            if pbox:
+                px, py, pw, ph = pbox
+                meta["person_regions"] = [
+                    {"timestamp_s": 0.0, "x": px, "y": py, "w": pw, "h": ph, "confidence": d.confidence, "interpolated": False}
+                ]
+                bbx, bby, bbw, bbh = _body_box_from_person((px, py, pw, ph), item.width, item.height)
+                meta["body_regions"] = [
+                    {"timestamp_s": 0.0, "x": bbx, "y": bby, "w": bbw, "h": bbh, "confidence": d.confidence, "interpolated": False}
+                ]
+            temp_events.append(
+                EventRecord(
+                    id=f"ff-{idx}",
+                    media_id=item.id,
+                    run_id="first_frame_screen",
+                    category=d.category,
+                    raw_label=d.raw_label,
+                    start_s=0.0,
+                    end_s=min(item.duration_s, 0.5),
+                    confidence=d.confidence,
+                    source_model="nudenet_320n",
+                    tracked_regions=[
+                        TrackedBox(timestamp_s=0.0, x=bx, y=by, w=bw, h=bh, confidence=d.confidence)
+                    ],
+                    review_status=ReviewStatus.CONFIRMED,
+                    metadata=meta,
+                )
+            )
+
+        man = compile_edit_manifest(item, temp_events, policy)
+        return {
+            "flagged": len(man.visual_ops) > 0 or len(man.skip_intervals) > 0,
+            "visual_ops": [op.model_dump() for op in man.visual_ops],
+            "skip_first_frame": len(man.skip_intervals) > 0,
+            "latency_ms": round((_time.perf_counter() - t0) * 1000.0, 1),
+        }
+
     @app.get("/api/media/{media_id}/preview")
     def get_preview(
         media_id: str,
