@@ -48,6 +48,180 @@ from veil.models import (
 from veil.policy.manifest import merge_intervals
 from veil.processing.fusion import fuse_multimodal_events
 from veil.processing.merger import merge_visual_detections
+from veil.processing.person_tracker import (
+    build_persistent_person_tracks,
+    synthesize_persistent_person_events,
+)
+
+
+def _run_persistent_person_pass(
+    media: MediaItem,
+    raw_dets: list[RawFrameDetection],
+    scene_list: list[float],
+    sample_fps: float,
+    run_id: str,
+    source_model: str,
+    req: AnalysisRequest,
+    cancel_event: threading.Event | None = None,
+) -> list[EventRecord] | None:
+    """
+    Shot-wide Persistent Person-Centric Semantic Tracking pass for NudeNet detections.
+    Runs ONLY on shots containing at least one anatomical candidate (>= 0.16), keeping
+    clean shots at zero overhead while preventing censorship from vanishing mid-shot
+    during pose changes, turns, crouching, or temporary detector dropouts.
+    """
+    sens_dets = [
+        d for d in raw_dets
+        if d.box is not None and d.category in ("nudity_explicit", "nudity_partial", "revealing_clothing")
+    ]
+    if not sens_dets:
+        return None
+
+    try:
+        pseg = get_person_segmenter("ssdlite")
+        pseg.min_person_conf = min(pseg.min_person_conf, 0.30)
+        pseg.ensure_loaded()
+    except Exception:
+        return None
+
+    # Build shot intervals [s0, s1] from scene boundaries, keeping only shots with sensitive candidates
+    cuts = [0.0] + [c for c in sorted(scene_list) if 0.2 < c < media.duration_s - 0.2] + [media.duration_s]
+    active_windows: list[tuple[float, float]] = []
+    for i in range(len(cuts) - 1):
+        s0, s1 = cuts[i], cuts[i + 1]
+        if any(s0 - 0.2 <= d.timestamp_s <= s1 + 0.2 for d in sens_dets):
+            # Sub-chunk very long shots (> 60s) to bound RAM cleanly on full movies
+            cur = s0
+            while cur < s1:
+                nxt = min(s1, cur + 60.0)
+                if any(cur - 0.5 <= d.timestamp_s <= nxt + 0.5 for d in sens_dets):
+                    active_windows.append((max(0.0, cur - 0.5), min(media.duration_s, nxt + 0.5)))
+                cur = nxt
+
+    if not active_windows:
+        return None
+
+    # Merge adjacent/overlapping windows (e.g. across subtle false cuts) up to 75s
+    merged_wins: list[list[float]] = []
+    for w0, w1 in sorted(active_windows):
+        if merged_wins and w0 <= merged_wins[-1][1] + 1.0 and (w1 - merged_wins[-1][0]) <= 75.0:
+            merged_wins[-1][1] = max(merged_wins[-1][1], w1)
+        else:
+            merged_wins.append([w0, w1])
+
+    all_person_events: list[EventRecord] = []
+    covered_det_ids: set[int] = set()
+    fps_track = max(2.0, min(6.0, float(sample_fps)))
+
+    cap = cv2.VideoCapture(media.file_path)
+    if not cap.isOpened():
+        return None
+    vid_fps = float(cap.get(cv2.CAP_PROP_FPS) or media.fps or 25.0)
+    step_frames = max(1, int(round(vid_fps / fps_track)))
+
+    try:
+        for w0, w1 in merged_wins:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            start_fi = max(0, int(round(w0 * vid_fps)))
+            end_fi = max(start_fi + 1, int(round(w1 * vid_fps)))
+            cap.set(cv2.CAP_PROP_POS_FRAMES, start_fi)
+
+            frs: list[np.ndarray] = []
+            tss: list[float] = []
+            fidxs: list[int] = []
+            fi = start_fi
+            while fi <= end_fi:
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    break
+                if (fi - start_fi) % step_frames == 0:
+                    # Downscale >720p frames cleanly for fast GPU SSDLite tracking
+                    h, w = fr.shape[:2]
+                    if w > 960:
+                        nh = max(2, int(round(h * (960.0 / w))))
+                        fr = cv2.resize(fr, (960, nh), interpolation=cv2.INTER_AREA)
+                    frs.append(fr)
+                    tss.append(round(fi / max(1.0, vid_fps), 3))
+                    fidxs.append(fi)
+                fi += 1
+
+            if not frs:
+                continue
+
+            # Map raw NudeNet detections inside this window to their nearest tracked frame index
+            anat_by_f: dict[int, list[RawFrameDetection]] = {}
+            win_dets = [
+                (idx, d) for idx, d in enumerate(sens_dets)
+                if w0 - 0.35 <= d.timestamp_s <= w1 + 0.35
+            ]
+            for idx, d in win_dets:
+                nearest_i = min(range(len(tss)), key=lambda k: abs(tss[k] - d.timestamp_s))
+                if abs(tss[nearest_i] - d.timestamp_s) <= max(0.65, 1.2 / fps_track):
+                    anat_by_f.setdefault(fidxs[nearest_i], []).append(d)
+
+            tracks = build_persistent_person_tracks(
+                frames_bgr=frs,
+                timestamps_s=tss,
+                frame_indices=fidxs,
+                anatomical_by_fidx=anat_by_f,
+                person_detector=pseg,
+                frame_width=media.width,
+                frame_height=media.height,
+                scene_boundaries=scene_list,
+                max_occlusion_s=1.8,
+                reid_sim_threshold=0.55,
+            )
+            pevs = synthesize_persistent_person_events(
+                person_tracks=tracks,
+                media_id=media.id,
+                run_id=run_id,
+                source_model=source_model,
+                duration_s=media.duration_s,
+                frame_width=media.width,
+                frame_height=media.height,
+                sample_fps=fps_track,
+                min_strong_conf=max(0.48, req.min_confidence + 0.05),
+                min_multi_conf=0.32,
+                pad_s=req.pad_s,
+            )
+            all_person_events.extend(pevs)
+            for idx, d in win_dets:
+                if any(
+                    ev.category == d.category and ev.start_s - 0.2 <= d.timestamp_s <= ev.end_s + 0.2
+                    for ev in pevs
+                ):
+                    covered_det_ids.add(idx)
+    finally:
+        cap.release()
+
+    # Keep any unlocalized extreme close-ups (where SSDLite found no person) via fallback merger
+    uncovered = [d for idx, d in enumerate(sens_dets) if idx not in covered_det_ids]
+    other_dets = [
+        d for d in raw_dets
+        if d.category not in ("nudity_explicit", "nudity_partial", "revealing_clothing")
+    ]
+    fallback_dets = uncovered + other_dets
+    if fallback_dets:
+        fb_events = merge_visual_detections(
+            detections=fallback_dets,
+            media_id=media.id,
+            run_id=run_id,
+            source_model=source_model,
+            duration_s=media.duration_s,
+            frame_width=media.width,
+            frame_height=media.height,
+            sample_fps=sample_fps,
+            min_confidence=req.min_confidence,
+            max_gap_s=req.max_gap_s,
+            pad_s=req.pad_s,
+            region_margin_pct=req.region_margin_pct,
+            region_margin_px=req.region_margin_px,
+            scene_boundaries=scene_list,
+        )
+        all_person_events.extend(fb_events)
+
+    return sorted(all_person_events, key=lambda e: (e.start_s, e.end_s))
 
 
 @dataclass
@@ -474,7 +648,9 @@ def run_analysis(
         # Visual detector path
         vis_det = get_visual_detector(detector_id)
         info = vis_det.info()
-        scan_min_conf = min(req.min_confidence, req.uncertain_min_confidence)
+        # Capture low-confidence anatomical cues (>= 0.18) for NudeNet so persistent person tracks
+        # can accumulate multi-frame confirmatory evidence while entry hysteresis prevents single-blip FPs.
+        scan_min_conf = min(req.min_confidence, req.uncertain_min_confidence, 0.18) if isinstance(vis_det, NudeNetAdapter) else min(req.min_confidence, req.uncertain_min_confidence)
         settings = {
             "analysis_mode": mode_cfg.mode.value,
             "sample_fps": mode_cfg.sample_fps,
@@ -488,6 +664,7 @@ def run_analysis(
             "region_margin_pct": req.region_margin_pct,
             "region_margin_px": req.region_margin_px,
             "respect_scene_boundaries": req.respect_scene_boundaries,
+            "persistent_person_tracker": isinstance(vis_det, NudeNetAdapter),
         }
         settings_hash = _hash_settings(settings)
 
@@ -515,24 +692,42 @@ def run_analysis(
         scene_list = media.scene_boundaries if req.respect_scene_boundaries else []
         run_id = str(uuid.uuid4())
 
-        # Pass 1 merge
+        # Pass 1 merge (use Persistent Person-Centric Tracker for NudeNet so censorship
+        # stays locked on the same visible person across pose changes & temporary drops!)
         t_merge = time.perf_counter()
-        pass1_events = merge_visual_detections(
-            detections=raw_dets,
-            media_id=media.id,
-            run_id=run_id,
-            source_model=info.id,
-            duration_s=media.duration_s,
-            frame_width=media.width,
-            frame_height=media.height,
-            sample_fps=mode_cfg.sample_fps,
-            min_confidence=req.min_confidence,
-            max_gap_s=req.max_gap_s,
-            pad_s=req.pad_s,
-            region_margin_pct=req.region_margin_pct,
-            region_margin_px=req.region_margin_px,
-            scene_boundaries=scene_list,
+        persistent_evs = (
+            _run_persistent_person_pass(
+                media=media,
+                raw_dets=raw_dets,
+                scene_list=scene_list,
+                sample_fps=mode_cfg.sample_fps,
+                run_id=run_id,
+                source_model=info.id,
+                req=req,
+                cancel_event=cancel_event,
+            )
+            if isinstance(vis_det, NudeNetAdapter) and not was_cancelled
+            else None
         )
+        if persistent_evs is not None:
+            pass1_events = persistent_evs
+        else:
+            pass1_events = merge_visual_detections(
+                detections=raw_dets,
+                media_id=media.id,
+                run_id=run_id,
+                source_model=info.id,
+                duration_s=media.duration_s,
+                frame_width=media.width,
+                frame_height=media.height,
+                sample_fps=mode_cfg.sample_fps,
+                min_confidence=req.min_confidence,
+                max_gap_s=req.max_gap_s,
+                pad_s=req.pad_s,
+                region_margin_pct=req.region_margin_pct,
+                region_margin_px=req.region_margin_px,
+                scene_boundaries=scene_list,
+            )
         merge_ms = (time.perf_counter() - t_merge) * 1000.0
 
         # Pass 2: Adaptive full-decode refinement around detected/uncertain intervals & nearby scene cuts
@@ -585,22 +780,39 @@ def run_analysis(
             refine_ms = (time.perf_counter() - t_ref) * 1000.0
             if not was_cancelled and refine_frames > 0:
                 t_m2 = time.perf_counter()
-                final_events = merge_visual_detections(
-                    detections=combined_dets,
-                    media_id=media.id,
-                    run_id=run_id,
-                    source_model=info.id,
-                    duration_s=media.duration_s,
-                    frame_width=media.width,
-                    frame_height=media.height,
-                    sample_fps=mode_cfg.refine_fps,
-                    min_confidence=req.min_confidence,
-                    max_gap_s=req.max_gap_s,
-                    pad_s=req.pad_s,
-                    region_margin_pct=req.region_margin_pct,
-                    region_margin_px=req.region_margin_px,
-                    scene_boundaries=scene_list,
+                ref_persistent = (
+                    _run_persistent_person_pass(
+                        media=media,
+                        raw_dets=combined_dets,
+                        scene_list=scene_list,
+                        sample_fps=mode_cfg.refine_fps,
+                        run_id=run_id,
+                        source_model=info.id,
+                        req=req,
+                        cancel_event=cancel_event,
+                    )
+                    if isinstance(vis_det, NudeNetAdapter)
+                    else None
                 )
+                if ref_persistent is not None:
+                    final_events = ref_persistent
+                else:
+                    final_events = merge_visual_detections(
+                        detections=combined_dets,
+                        media_id=media.id,
+                        run_id=run_id,
+                        source_model=info.id,
+                        duration_s=media.duration_s,
+                        frame_width=media.width,
+                        frame_height=media.height,
+                        sample_fps=mode_cfg.refine_fps,
+                        min_confidence=req.min_confidence,
+                        max_gap_s=req.max_gap_s,
+                        pad_s=req.pad_s,
+                        region_margin_pct=req.region_margin_pct,
+                        region_margin_px=req.region_margin_px,
+                        scene_boundaries=scene_list,
+                    )
                 merge_ms += (time.perf_counter() - t_m2) * 1000.0
 
         analyzed_end = round(min(media.duration_s, last_ts_s), 3) if was_cancelled else media.duration_s
@@ -786,9 +998,12 @@ def run_shared_visual_and_parallel_audio(
                         ts = round(min(media.duration_s, (processed + 0.5) / float(mode_cfg.sample_fps)), 3)
                         tg = cv2.cvtColor(fr[::4, ::4], cv2.COLOR_BGR2GRAY)
                         if prev_gray is not None:
-                            if float(np.mean(np.abs(tg.astype(np.int16) - prev_gray.astype(np.int16)))) >= 20.0:
-                                if not inline_scenes or ts - inline_scenes[-1] >= 1.0:
-                                    inline_scenes.append(ts)
+                            if float(np.mean(np.abs(tg.astype(np.int16) - prev_gray.astype(np.int16)))) >= 34.0:
+                                h1 = cv2.calcHist([prev_gray], [0], None, [32], [0, 256])
+                                h2 = cv2.calcHist([tg], [0], None, [32], [0, 256])
+                                if float(cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL)) < 0.65:
+                                    if not inline_scenes or ts - inline_scenes[-1] >= 1.0:
+                                        inline_scenes.append(ts)
                         prev_gray = tg
                         b_frames.append(fr)
                         b_ts.append(ts)
@@ -818,11 +1033,22 @@ def run_shared_visual_and_parallel_audio(
             if nudenet is not None:
                 info_n = nudenet.info()
                 rid = str(uuid.uuid4())
-                evs_n = merge_visual_detections(
-                    nn_raw, media.id, rid, info_n.id, media.duration_s, media.width, media.height,
-                    sample_fps=mode_cfg.sample_fps, min_confidence=req.min_confidence,
-                    max_gap_s=req.max_gap_s, pad_s=req.pad_s, scene_boundaries=scene_list,
+                evs_n = _run_persistent_person_pass(
+                    media=media,
+                    raw_dets=nn_raw,
+                    scene_list=scene_list,
+                    sample_fps=mode_cfg.sample_fps,
+                    run_id=rid,
+                    source_model=info_n.id,
+                    req=req,
+                    cancel_event=cancel_event,
                 )
+                if evs_n is None:
+                    evs_n = merge_visual_detections(
+                        nn_raw, media.id, rid, info_n.id, media.duration_s, media.width, media.height,
+                        sample_fps=mode_cfg.sample_fps, min_confidence=req.min_confidence,
+                        max_gap_s=req.max_gap_s, pad_s=req.pad_s, scene_boundaries=scene_list,
+                    )
                 r_n = AnalysisRunRecord(
                     id=rid, media_id=media.id, fingerprint=media.fingerprint, detector_id=info_n.id,
                     model_version=info_n.model_version, settings_hash=_hash_settings({"shared": True, "fps": mode_cfg.sample_fps}),
@@ -1146,8 +1372,12 @@ def _scan_video_ffmpeg_pipe(
                     tiny_gray = cv2.cvtColor(frame[::4, ::4], cv2.COLOR_BGR2GRAY)
                     if prev_gray is not None:
                         mad = float(np.mean(np.abs(tiny_gray.astype(np.int16) - prev_gray.astype(np.int16))))
-                        if mad >= 20.0 and (not inline_scenes or ts - inline_scenes[-1] >= 1.0):
-                            inline_scenes.append(ts)
+                        if mad >= 34.0 and (not inline_scenes or ts - inline_scenes[-1] >= 1.0):
+                            h1 = cv2.calcHist([prev_gray], [0], None, [32], [0, 256])
+                            h2 = cv2.calcHist([tiny_gray], [0], None, [32], [0, 256])
+                            corr = float(cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL))
+                            if corr < 0.65:
+                                inline_scenes.append(ts)
                     prev_gray = tiny_gray
 
                 batch_frames.append(frame)
