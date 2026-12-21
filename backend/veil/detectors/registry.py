@@ -5,7 +5,10 @@ from functools import lru_cache
 from veil.detectors.base import VisualDetector
 from veil.detectors.clap_ipa_kws import ClapIpaKwsAdapter
 from veil.detectors.clip_context_adapter import ClipContextAdapter
+from veil.detectors.nonverbal_audio import NonVerbalAudioAdapter
 from veil.detectors.nudenet_adapter import NudeNetAdapter
+from veil.detectors.person_segmenter import PersonSegmenterAdapter
+from veil.detectors.semantic_temporal import SemanticTemporalAdapter
 from veil.detectors.subtitle_profanity import SubtitleProfanityDetector
 from veil.detectors.synthetic_adapter import SyntheticMarkerDetector
 from veil.detectors.whisper_profanity import WhisperProfanityDetector
@@ -42,11 +45,28 @@ def get_clap_ipa_kws_detector(variant: str = "tiny") -> ClapIpaKwsAdapter:
     return ClapIpaKwsAdapter(variant=variant)
 
 
+@lru_cache(maxsize=2)
+def get_semantic_temporal_detector(model_name: str = "MobileCLIP2-S0") -> SemanticTemporalAdapter:
+    return SemanticTemporalAdapter(model_name=model_name)
+
+
+@lru_cache(maxsize=2)
+def get_person_segmenter(backend: str = "ssdlite") -> PersonSegmenterAdapter:
+    return PersonSegmenterAdapter(backend=backend)
+
+
+@lru_cache(maxsize=1)
+def get_nonverbal_audio_detector() -> NonVerbalAudioAdapter:
+    return NonVerbalAudioAdapter()
+
+
 def get_visual_detector(detector_id: str) -> VisualDetector:
     if detector_id == NudeNetAdapter.DETECTOR_ID:
         return get_nudenet_detector()
     if detector_id == ClipContextAdapter.DETECTOR_ID:
         return get_clip_context_detector()
+    if detector_id == SemanticTemporalAdapter.DETECTOR_ID:
+        return get_semantic_temporal_detector()
     if detector_id == SyntheticMarkerDetector.DETECTOR_ID:
         return get_synthetic_detector()
     raise KeyError(f"Unknown visual detector: {detector_id}")
@@ -56,9 +76,11 @@ def list_all_detectors() -> list[DetectorInfo]:
     """Return honest capability metadata for implemented, verification, and planned detectors."""
     detectors: list[DetectorInfo] = [
         get_nudenet_detector().info(),
+        get_semantic_temporal_detector().info(),
         get_clip_context_detector().info(),
         get_subtitle_profanity_detector().info(),
         get_whisper_profanity_detector().info(),
+        get_nonverbal_audio_detector().info(),
         get_clap_ipa_kws_detector().info(),
         get_synthetic_detector().info(),
         DetectorInfo(

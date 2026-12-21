@@ -177,10 +177,34 @@ def compile_edit_manifest(
         if action in (
             PolicyAction.BLUR_REGION,
             PolicyAction.COVER_REGION,
+            PolicyAction.BLUR_PERSON,
+            PolicyAction.COVER_PERSON,
             PolicyAction.OBSCURE_FRAME,
             PolicyAction.COVER_FRAME,
         ):
             is_full_frame = action in (PolicyAction.OBSCURE_FRAME, PolicyAction.COVER_FRAME)
+            is_whole_person = action in (PolicyAction.BLUR_PERSON, PolicyAction.COVER_PERSON)
+            person_boxes_raw = ev.metadata.get("person_regions") if is_whole_person else None
+            if is_full_frame:
+                chosen_regions = []
+            elif is_whole_person and person_boxes_raw:
+                from veil.models import TrackedBox
+                chosen_regions = [TrackedBox(**b) if isinstance(b, dict) else b for b in person_boxes_raw]
+            elif is_whole_person and ev.tracked_regions:
+                # Conservative expanded fallback when person segmentation was unavailable
+                from veil.processing.tracker import expand_tracked_box
+                chosen_regions = [
+                    expand_tracked_box(
+                        b,
+                        margin_pct=0.45,
+                        margin_px=24,
+                        frame_width=media.width,
+                        frame_height=media.height,
+                    )
+                    for b in ev.tracked_regions
+                ]
+            else:
+                chosen_regions = ev.tracked_regions
             visual_ops.append(
                 VisualOperation(
                     event_id=ev.id,
@@ -192,7 +216,7 @@ def compile_edit_manifest(
                     cover_color=rule.cover_color,
                     region_margin_pct=rule.region_margin_pct,
                     region_margin_px=rule.region_margin_px,
-                    regions=[] if is_full_frame else ev.tracked_regions,
+                    regions=chosen_regions,
                 )
             )
         elif action in (PolicyAction.MUTE_AUDIO, PolicyAction.BLEEP_AUDIO):

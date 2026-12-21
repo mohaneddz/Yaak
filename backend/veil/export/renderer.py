@@ -125,9 +125,9 @@ def apply_visual_ops_to_frame(
         x2 = max(x1 + 1, min(x + bw, w))
         y2 = max(y1 + 1, min(y + bh, h))
 
-        if op.action == PolicyAction.COVER_REGION:
+        if op.action in (PolicyAction.COVER_REGION, PolicyAction.COVER_PERSON):
             frame[y1:y2, x1:x2] = _parse_bgr_color(op.cover_color)
-        elif op.action == PolicyAction.BLUR_REGION:
+        elif op.action in (PolicyAction.BLUR_REGION, PolicyAction.BLUR_PERSON):
             roi = frame[y1:y2, x1:x2]
             if roi.size > 0:
                 k = max(15, (op.blur_strength * 2) | 1)

@@ -16,13 +16,17 @@ from veil.db import Database, utc_now
 from veil.detectors.base import RawFrameDetection
 from veil.detectors.clap_ipa_kws import ClapIpaKwsAdapter
 from veil.detectors.clip_context_adapter import ClipContextAdapter
+from veil.detectors.nonverbal_audio import NonVerbalAudioAdapter
 from veil.detectors.nudenet_adapter import NudeNetAdapter
 from veil.detectors.registry import (
     get_clap_ipa_kws_detector,
+    get_nonverbal_audio_detector,
+    get_semantic_temporal_detector,
     get_subtitle_profanity_detector,
     get_visual_detector,
     get_whisper_profanity_detector,
 )
+from veil.detectors.semantic_temporal import SemanticTemporalAdapter
 from veil.detectors.subtitle_profanity import SubtitleProfanityDetector
 from veil.detectors.whisper_profanity import WhisperProfanityDetector
 from veil.jobs import job_registry
@@ -54,12 +58,16 @@ MODE_PRESETS: dict[AnalysisMode, tuple[float, bool, bool, float]] = {
     AnalysisMode.BALANCED: (2.0, True, True, 4.0),
     AnalysisMode.THOROUGH: (2.0, False, True, 6.0),
     AnalysisMode.HIGH_FREQUENCY: (4.0, False, True, 8.0),
+    AnalysisMode.EVERY_FRAME: (30.0, False, False, 30.0),
     AnalysisMode.CUSTOM: (2.0, False, False, 4.0),
 }
 
 
-def resolve_analysis_mode(req: AnalysisRequest) -> ResolvedModeConfig:
+def resolve_analysis_mode(req: AnalysisRequest, media_fps: float | None = None) -> ResolvedModeConfig:
     base_fps, base_skip, base_refine, base_ref_fps = MODE_PRESETS[req.analysis_mode]
+    if req.analysis_mode == AnalysisMode.EVERY_FRAME and media_fps and media_fps > 0:
+        base_fps = float(media_fps)
+        base_ref_fps = float(media_fps)
     return ResolvedModeConfig(
         mode=req.analysis_mode,
         sample_fps=req.sample_fps if req.sample_fps is not None else base_fps,
@@ -88,7 +96,7 @@ def run_analysis(
     inline scene-cut detection, embedded MKV subtitle extraction, and live job progress.
     """
     runs: list[AnalysisRunRecord] = []
-    mode_cfg = resolve_analysis_mode(req)
+    mode_cfg = resolve_analysis_mode(req, media_fps=media.fps)
 
     for detector_id in req.detector_ids:
         if cancel_event is not None and cancel_event.is_set():
@@ -161,6 +169,52 @@ def run_analysis(
                 settings_hash=settings_hash,
                 settings=settings,
                 status="completed",
+                cached=False,
+                event_count=len(events),
+                duration_ms=elapsed_ms,
+                frame_count=0,
+                analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)],
+                created_at=utc_now(),
+            )
+            db.save_analysis_run(run_rec)
+            db.replace_events_for_detector(media.id, info.id, events)
+            runs.append(run_rec)
+            continue
+
+        if detector_id == NonVerbalAudioAdapter.DETECTOR_ID:
+            if not media.has_audio:
+                continue
+            nv_det = get_nonverbal_audio_detector()
+            info = nv_det.info()
+            settings = {"window_s": nv_det.window_s, "stride_s": nv_det.stride_s, "threshold": nv_det.score_threshold}
+            settings_hash = _hash_settings(settings)
+            if not req.force_rerun:
+                cached = db.find_cached_run(media.fingerprint, info.id, info.model_version, settings_hash)
+                if cached:
+                    runs.append(cached)
+                    continue
+
+            job_registry.update_progress(job_id, stage="Analyzing non-verbal audio vocalizations…")
+            t0 = time.perf_counter()
+            run_id = str(uuid.uuid4())
+            vis_evs = [e for e in db.list_events(media.id) if e.category not in ("profanity", "inappropriate_audio")]
+            events = nv_det.detect_media(
+                media_path=media.file_path,
+                media_id=media.id,
+                run_id=run_id,
+                visual_events=vis_evs,
+                cancel_event=cancel_event,
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            run_rec = AnalysisRunRecord(
+                id=run_id,
+                media_id=media.id,
+                fingerprint=media.fingerprint,
+                detector_id=info.id,
+                model_version=info.model_version,
+                settings_hash=settings_hash,
+                settings=settings,
+                status="cancelled" if (cancel_event is not None and cancel_event.is_set()) else "completed",
                 cached=False,
                 event_count=len(events),
                 duration_ms=elapsed_ms,
@@ -291,6 +345,52 @@ def run_analysis(
                 settings_hash=settings_hash,
                 settings=settings,
                 status="completed",
+                cached=False,
+                event_count=len(events),
+                duration_ms=elapsed_ms,
+                frame_count=0,
+                analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)],
+                created_at=utc_now(),
+            )
+            db.save_analysis_run(run_rec)
+            db.replace_events_for_detector(media.id, info.id, events)
+            runs.append(run_rec)
+            continue
+
+        if detector_id == NonVerbalAudioAdapter.DETECTOR_ID:
+            if not media.has_audio:
+                continue
+            nv_det = get_nonverbal_audio_detector()
+            info = nv_det.info()
+            settings = {"window_s": nv_det.window_s, "stride_s": nv_det.stride_s, "threshold": nv_det.score_threshold}
+            settings_hash = _hash_settings(settings)
+            if not req.force_rerun:
+                cached = db.find_cached_run(media.fingerprint, info.id, info.model_version, settings_hash)
+                if cached:
+                    runs.append(cached)
+                    continue
+
+            job_registry.update_progress(job_id, stage="Analyzing non-verbal audio vocalizations…")
+            t0 = time.perf_counter()
+            run_id = str(uuid.uuid4())
+            vis_evs = [e for e in db.list_events(media.id) if e.category not in ("profanity", "inappropriate_audio")]
+            events = nv_det.detect_media(
+                media_path=media.file_path,
+                media_id=media.id,
+                run_id=run_id,
+                visual_events=vis_evs,
+                cancel_event=cancel_event,
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            run_rec = AnalysisRunRecord(
+                id=run_id,
+                media_id=media.id,
+                fingerprint=media.fingerprint,
+                detector_id=info.id,
+                model_version=info.model_version,
+                settings_hash=settings_hash,
+                settings=settings,
+                status="cancelled" if (cancel_event is not None and cancel_event.is_set()) else "completed",
                 cached=False,
                 event_count=len(events),
                 duration_ms=elapsed_ms,
@@ -654,7 +754,7 @@ def _scan_video_ffmpeg_pipe(
     job_id: str | None = None,
     batch_size: int = 16,
 ) -> tuple[list[RawFrameDetection], int, float, bool, list[float], dict]:
-    is_batched = isinstance(detector, (NudeNetAdapter, ClipContextAdapter))
+    is_batched = isinstance(detector, (NudeNetAdapter, ClipContextAdapter, SemanticTemporalAdapter))
     max_w = 320 if is_batched else min(media.width, 640)
     scan_w, scan_h = _compute_scan_dims(media.width, media.height, max_width=max_w)
     frame_bytes = scan_w * scan_h * 3

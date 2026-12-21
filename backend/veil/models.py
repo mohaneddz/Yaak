@@ -15,6 +15,8 @@ class PolicyAction(str, Enum):
     IGNORE = "ignore"
     BLUR_REGION = "blur_region"
     COVER_REGION = "cover_region"
+    BLUR_PERSON = "blur_person"
+    COVER_PERSON = "cover_person"
     OBSCURE_FRAME = "obscure_frame"
     COVER_FRAME = "cover_frame"
     MUTE_AUDIO = "mute_audio"
@@ -36,6 +38,7 @@ class AnalysisMode(str, Enum):
     BALANCED = "balanced"
     THOROUGH = "thorough"
     HIGH_FREQUENCY = "high_frequency"
+    EVERY_FRAME = "every_frame"
     CUSTOM = "custom"
 
 

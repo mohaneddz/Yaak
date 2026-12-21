@@ -56,13 +56,15 @@ def classify_profanity_word(
         return None
 
     exact_match = norm in lexicon
-    # Simple stem/substring fallback for inflected forms (flagged as lower classification confidence)
+    # Only allow safe suffix inflections (e.g., fuck -> fucking, bitch -> bitches)
+    # for terms >= 5 chars; NEVER match short innocent words as prefixes of profanity!
     fuzzy_term: str | None = None
-    if not exact_match:
+    if not exact_match and len(norm) >= 5:
         for term in lexicon:
-            if len(term) >= 4 and (norm.startswith(term) or term.startswith(norm)) and abs(len(norm) - len(term)) <= 3:
-                fuzzy_term = term
-                break
+            if len(term) >= 4 and norm.startswith(term) and (len(norm) - len(term)) <= 3:
+                if norm[len(term):] in ("s", "es", "ed", "er", "ers", "ing", "in", "y"):
+                    fuzzy_term = term
+                    break
 
     if not exact_match and fuzzy_term is None:
         return None
@@ -222,7 +224,7 @@ class WhisperProfanityDetector:
         raw_segments, _info = model.transcribe(
             str(wav_path),
             word_timestamps=True,
-            beam_size=1,
+            beam_size=2,
             vad_filter=True,
             condition_on_previous_text=False,
         )
@@ -296,7 +298,11 @@ class WhisperProfanityDetector:
                     for i, tok in enumerate(tokens)
                 ]
 
-            for w in word_list:
+            # Match both unigrams and bigrams (catches multi-word phrases & split custom words like "zephyr melon")
+            n_words = len(word_list)
+            wi = 0
+            while wi < n_words:
+                w = word_list[wi]
                 match = classify_profanity_word(
                     word=w.word,
                     lexicon=lexicon,
@@ -304,6 +310,22 @@ class WhisperProfanityDetector:
                     segment_avg_logprob=seg.avg_logprob,
                     segment_no_speech_prob=seg.no_speech_prob,
                 )
+                end_word = w
+                if match is None and wi + 1 < n_words:
+                    w2 = word_list[wi + 1]
+                    for combo in (f"{_normalize_token(w.word)} {_normalize_token(w2.word)}", f"{_normalize_token(w.word)}{_normalize_token(w2.word)}"):
+                        if combo in lexicon:
+                            match = classify_profanity_word(
+                                word=combo,
+                                lexicon=lexicon,
+                                asr_prob=min(w.probability, w2.probability),
+                                segment_avg_logprob=seg.avg_logprob,
+                                segment_no_speech_prob=seg.no_speech_prob,
+                            )
+                            end_word = w2
+                            wi += 1
+                            break
+                wi += 1
                 if match is None:
                     continue
 
@@ -315,8 +337,11 @@ class WhisperProfanityDetector:
                         f"(asr={match['asr_confidence']:.2f}, cls={match['classification_confidence']:.2f})"
                     )
 
-                start_s = round(max(0.0, w.start_s), 3)
-                end_s = round(max(w.end_s, start_s + 0.12), 3)
+                # Conservative short-word boundary padding (+-0.06s) improves temporal coverage on rapid swears
+                raw_dur = max(0.0, end_word.end_s - w.start_s)
+                edge_pad = 0.06 if raw_dur < 0.35 else 0.03
+                start_s = round(max(0.0, w.start_s - edge_pad), 3)
+                end_s = round(max(end_word.end_s + edge_pad, start_s + 0.16), 3)
                 events.append(
                     EventRecord(
                         id=str(uuid.uuid4()),

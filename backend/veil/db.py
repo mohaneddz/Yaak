@@ -68,6 +68,28 @@ DEFAULT_POLICY_RULES: dict[str, PolicyRule] = {
         min_confidence=0.5,
         padding_s=0.1,
     ),
+    "sexual_activity": PolicyRule(
+        category="sexual_activity",
+        action=PolicyAction.COVER_FRAME,
+        uncertain_action=PolicyAction.OBSCURE_FRAME,
+        min_confidence=0.45,
+        padding_s=0.3,
+        blur_strength=35,
+    ),
+    "suggestive_scene": PolicyRule(
+        category="suggestive_scene",
+        action=PolicyAction.IGNORE,
+        uncertain_action=PolicyAction.IGNORE,
+        min_confidence=0.5,
+        padding_s=0.2,
+    ),
+    "inappropriate_audio": PolicyRule(
+        category="inappropriate_audio",
+        action=PolicyAction.MUTE_AUDIO,
+        uncertain_action=PolicyAction.MANUAL_REVIEW,
+        min_confidence=0.55,
+        padding_s=0.15,
+    ),
     "profanity": PolicyRule(
         category="profanity",
         action=PolicyAction.MUTE_AUDIO,
