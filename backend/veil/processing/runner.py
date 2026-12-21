@@ -173,6 +173,7 @@ def _run_persistent_person_pass(
     source_model: str,
     req: AnalysisRequest,
     cancel_event: threading.Event | None = None,
+    job_id: str | None = None,
 ) -> list[EventRecord] | None:
     """
     Shot-wide Persistent Person-Centric Semantic Tracking pass for NudeNet detections.
@@ -230,9 +231,19 @@ def _run_persistent_person_pass(
     step_frames = max(1, int(round(vid_fps / fps_track)))
 
     try:
-        for w0, w1 in merged_wins:
+        total_wins = len(merged_wins)
+        for win_idx, (w0, w1) in enumerate(merged_wins):
             if cancel_event is not None and cancel_event.is_set():
                 break
+            if job_id is not None:
+                job_registry.update_progress(
+                    job_id,
+                    stage=f"Person tracking ({win_idx + 1}/{total_wins})",
+                    progress_pct=round((win_idx / max(1, total_wins)) * 100.0, 1),
+                    analyzed_duration_s=round(w0, 1),
+                    total_duration_s=media.duration_s,
+                    indeterminate=False,
+                )
             start_fi = max(0, int(round(w0 * vid_fps)))
             end_fi = max(start_fi + 1, int(round(w1 * vid_fps)))
             cap.set(cv2.CAP_PROP_POS_FRAMES, start_fi)
@@ -841,6 +852,7 @@ def run_analysis(
                 source_model=info.id,
                 req=req,
                 cancel_event=cancel_event,
+                job_id=job_id,
             )
             if isinstance(vis_det, NudeNetAdapter) and not was_cancelled
             else None
@@ -1141,18 +1153,6 @@ def run_shared_visual_and_parallel_audio(
                             target_w=media.width, target_h=media.height,
                         )
                         nn_s += time.perf_counter() - t0
-                        if ndets and pseg is not None:
-                            tp0 = time.perf_counter()
-                            by_f: dict[int, list[RawFrameDetection]] = {}
-                            for d in ndets:
-                                if d.box is not None and d.category in ("nudity_explicit", "nudity_partial", "revealing_clothing"):
-                                    by_f.setdefault(d.frame_index, []).append(d)
-                            flook = {fi: fr for fr, fi in zip(b_frames, b_idx)}
-                            for fi, fd in by_f.items():
-                                if fi in flook:
-                                    pseg.elevate_detections_to_persons(flook[fi], fd, media.width, media.height)
-                                    pseg_frames += 1
-                            pseg_s += time.perf_counter() - tp0
                         nn_raw.extend(ndets)
                     if sem_det is not None:
                         t1 = time.perf_counter()
@@ -1225,6 +1225,13 @@ def run_shared_visual_and_parallel_audio(
             if nudenet is not None:
                 info_n = nudenet.info()
                 rid = str(uuid.uuid4())
+                if not was_cancelled:
+                    job_registry.update_progress(
+                        job_id,
+                        stage="Person tracking",
+                        progress_pct=0.0,
+                        indeterminate=True,
+                    )
                 evs_n = _run_persistent_person_pass(
                     media=media,
                     raw_dets=nn_raw,
@@ -1234,7 +1241,22 @@ def run_shared_visual_and_parallel_audio(
                     source_model=info_n.id,
                     req=req,
                     cancel_event=cancel_event,
+                    job_id=job_id,
                 )
+                if evs_n is not None and mode_cfg.adaptive_refine and not was_cancelled:
+                    job_registry.update_progress(
+                        job_id,
+                        stage="Refining detections",
+                        indeterminate=True,
+                    )
+                    evs_n = _refine_event_boundaries_dense(
+                        media=media,
+                        events=evs_n,
+                        nudenet=nudenet,
+                        scene_boundaries=scene_list,
+                        refine_fps=max(6.0, min(12.0, mode_cfg.refine_fps)),
+                        cancel_event=cancel_event,
+                    )
                 if evs_n is None:
                     evs_n = merge_visual_detections(
                         nn_raw, media.id, rid, info_n.id, media.duration_s, media.width, media.height,
@@ -1312,9 +1334,20 @@ def run_shared_visual_and_parallel_audio(
             v_runs, _ = run_analysis(db, media, v_req, cancel_event=cancel_event, stage_timings=stage_timings, job_id=job_id)
             runs.extend(v_runs)
 
-        # Collect parallel audio runs
+        # Collect parallel audio runs (report live stage if audio is still finishing!)
+        if not audio_future.done():
+            job_registry.update_progress(
+                job_id,
+                stage="Audio analysis",
+                indeterminate=True,
+            )
         runs.extend(audio_future.result())
 
+    job_registry.update_progress(
+        job_id,
+        stage="Preparing censorship manifest",
+        indeterminate=True,
+    )
     t_fuse0 = time.perf_counter()
     fused = fuse_multimodal_events(
         db.list_events(media.id),
