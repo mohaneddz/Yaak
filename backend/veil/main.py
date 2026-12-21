@@ -41,7 +41,7 @@ from veil.models import (
     PolicyUpdateRequest,
 )
 from veil.policy.manifest import compile_edit_manifest, compute_coverage_report
-from veil.processing.runner import run_analysis
+from veil.processing.runner import run_analysis, run_shared_visual_and_parallel_audio
 
 ALLOWED_ORIGINS = [
     "http://127.0.0.1:5173",
@@ -293,6 +293,8 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         item = database.get_media(media_id)
         if not item:
             raise HTTPException(status_code=404, detail="Media item not found")
+        if not Path(item.file_path).exists():
+            raise HTTPException(status_code=404, detail="Source media file not found on disk")
 
         boxes = None
         if event_id:
@@ -601,7 +603,9 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
 
         job = job_registry.start_job("analysis", job_id=req.job_id)
         try:
-            runs, events = run_analysis(
+            use_shared = len(req.detector_ids) >= 2 and "synthetic_marker" not in req.detector_ids
+            runner_fn = run_shared_visual_and_parallel_audio if use_shared else run_analysis
+            runs, events = runner_fn(
                 database,
                 item,
                 req,

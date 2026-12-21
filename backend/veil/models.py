@@ -37,6 +37,7 @@ class AnalysisMode(str, Enum):
     FAST = "fast"
     BALANCED = "balanced"
     THOROUGH = "thorough"
+    ADAPTIVE = "adaptive"
     HIGH_FREQUENCY = "high_frequency"
     EVERY_FRAME = "every_frame"
     CUSTOM = "custom"

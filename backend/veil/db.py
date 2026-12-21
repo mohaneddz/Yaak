@@ -232,27 +232,68 @@ class Database:
             _ensure_column(conn, "events", "uncertain", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, "events", "uncertainty_reason", "TEXT")
 
-            row = conn.execute("SELECT id FROM policies WHERE id = 'default'").fetchone()
-            if row is None:
-                rules_payload = {k: v.model_dump() for k, v in DEFAULT_POLICY_RULES.items()}
-                conn.execute(
-                    "INSERT INTO policies (id, name, rules_json, updated_at) VALUES (?, ?, ?, ?)",
-                    ("default", "Default Safe Policy", json.dumps(rules_payload), utc_now()),
-                )
-            else:
-                # Ensure newly implemented categories (kissing, intimacy) exist in default policy
-                cur_row = conn.execute("SELECT rules_json FROM policies WHERE id = 'default'").fetchone()
-                cur_rules = json.loads(cur_row["rules_json"] or "{}")
-                changed = False
-                for cat, rule in DEFAULT_POLICY_RULES.items():
-                    if cat not in cur_rules:
-                        cur_rules[cat] = rule.model_dump()
-                        changed = True
-                if changed:
+            # Seed intuitive built-in profiles: Balanced (default), Strict, Maximum, Custom
+            def _make_profile(overrides: dict[str, tuple[PolicyAction, PolicyAction, float]]) -> dict:
+                base = {k: v.model_copy(deep=True) for k, v in DEFAULT_POLICY_RULES.items()}
+                for cat, (act, uact, pad) in overrides.items():
+                    if cat in base:
+                        base[cat].action = act
+                        base[cat].uncertain_action = uact
+                        base[cat].padding_s = pad
+                return {k: v.model_dump() for k, v in base.items()}
+
+            builtin_profiles = [
+                ("default", "Balanced", _make_profile({})),
+                (
+                    "strict",
+                    "Strict (Whole-Person)",
+                    _make_profile({
+                        "nudity_explicit": (PolicyAction.COVER_PERSON, PolicyAction.COVER_PERSON, 0.35),
+                        "nudity_partial": (PolicyAction.BLUR_PERSON, PolicyAction.MANUAL_REVIEW, 0.25),
+                        "revealing_clothing": (PolicyAction.BLUR_PERSON, PolicyAction.IGNORE, 0.20),
+                        "kissing": (PolicyAction.SKIP_INTERVAL, PolicyAction.OBSCURE_FRAME, 0.30),
+                        "sexual_activity": (PolicyAction.SKIP_INTERVAL, PolicyAction.COVER_FRAME, 0.40),
+                        "suggestive_scene": (PolicyAction.OBSCURE_FRAME, PolicyAction.IGNORE, 0.25),
+                        "profanity": (PolicyAction.BLEEP_AUDIO, PolicyAction.MUTE_AUDIO, 0.08),
+                        "inappropriate_audio": (PolicyAction.MUTE_AUDIO, PolicyAction.MUTE_AUDIO, 0.20),
+                    }),
+                ),
+                (
+                    "maximum",
+                    "Maximum (Zero-Exposure)",
+                    _make_profile({
+                        "nudity_explicit": (PolicyAction.SKIP_INTERVAL, PolicyAction.COVER_FRAME, 0.50),
+                        "nudity_partial": (PolicyAction.COVER_PERSON, PolicyAction.COVER_PERSON, 0.35),
+                        "revealing_clothing": (PolicyAction.COVER_PERSON, PolicyAction.BLUR_PERSON, 0.30),
+                        "kissing": (PolicyAction.SKIP_INTERVAL, PolicyAction.SKIP_INTERVAL, 0.40),
+                        "sexual_activity": (PolicyAction.SKIP_INTERVAL, PolicyAction.SKIP_INTERVAL, 0.50),
+                        "suggestive_scene": (PolicyAction.COVER_FRAME, PolicyAction.OBSCURE_FRAME, 0.35),
+                        "profanity": (PolicyAction.MUTE_AUDIO, PolicyAction.MUTE_AUDIO, 0.12),
+                        "inappropriate_audio": (PolicyAction.SKIP_INTERVAL, PolicyAction.MUTE_AUDIO, 0.30),
+                    }),
+                ),
+                ("custom", "Custom", _make_profile({})),
+            ]
+            for pid, pname, prules in builtin_profiles:
+                row = conn.execute("SELECT id, name, rules_json FROM policies WHERE id = ?", (pid,)).fetchone()
+                if row is None:
                     conn.execute(
-                        "UPDATE policies SET rules_json = ?, updated_at = ? WHERE id = 'default'",
-                        (json.dumps(cur_rules), utc_now()),
+                        "INSERT INTO policies (id, name, rules_json, updated_at) VALUES (?, ?, ?, ?)",
+                        (pid, pname, json.dumps(prules), utc_now()),
                     )
+                else:
+                    cur_rules = json.loads(row["rules_json"] or "{}")
+                    changed = False
+                    for cat, rdict in prules.items():
+                        if cat not in cur_rules:
+                            cur_rules[cat] = rdict
+                            changed = True
+                    new_name = pname if (pid == "default" and row["name"] == "Default Local Policy") else row["name"]
+                    if changed or new_name != row["name"]:
+                        conn.execute(
+                            "UPDATE policies SET name = ?, rules_json = ?, updated_at = ? WHERE id = ?",
+                            (new_name, json.dumps(cur_rules), utc_now(), pid),
+                        )
 
     # --- Media ---
     def upsert_media(self, item: MediaItem) -> MediaItem:

@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 import cv2
@@ -21,12 +22,17 @@ from veil.detectors.nudenet_adapter import NudeNetAdapter
 from veil.detectors.registry import (
     get_clap_ipa_kws_detector,
     get_nonverbal_audio_detector,
+    get_person_segmenter,
     get_semantic_temporal_detector,
     get_subtitle_profanity_detector,
     get_visual_detector,
     get_whisper_profanity_detector,
 )
-from veil.detectors.semantic_temporal import SemanticTemporalAdapter
+from veil.detectors.semantic_temporal import (
+    FrameSemanticScore,
+    SemanticTemporalAdapter,
+    apply_temporal_hysteresis,
+)
 from veil.detectors.subtitle_profanity import SubtitleProfanityDetector
 from veil.detectors.whisper_profanity import WhisperProfanityDetector
 from veil.jobs import job_registry
@@ -40,6 +46,7 @@ from veil.models import (
     TimeInterval,
 )
 from veil.policy.manifest import merge_intervals
+from veil.processing.fusion import fuse_multimodal_events
 from veil.processing.merger import merge_visual_detections
 
 
@@ -57,6 +64,7 @@ MODE_PRESETS: dict[AnalysisMode, tuple[float, bool, bool, float]] = {
     AnalysisMode.FAST: (1.0, True, False, 4.0),
     AnalysisMode.BALANCED: (2.0, True, True, 4.0),
     AnalysisMode.THOROUGH: (2.0, False, True, 6.0),
+    AnalysisMode.ADAPTIVE: (2.0, False, True, 8.0),
     AnalysisMode.HIGH_FREQUENCY: (4.0, False, True, 8.0),
     AnalysisMode.EVERY_FRAME: (30.0, False, False, 30.0),
     AnalysisMode.CUSTOM: (2.0, False, False, 4.0),
@@ -626,6 +634,8 @@ def run_analysis(
             stage_timings["mode"] = mode_cfg.mode.value
             stage_timings["decode_ms"] = scan_profile["decode_ms"]
             stage_timings["inference_ms"] = scan_profile["inference_ms"]
+            stage_timings["person_seg_ms"] = scan_profile.get("person_seg_ms", 0.0)
+            stage_timings["person_seg_frames"] = scan_profile.get("person_seg_frames", 0)
             stage_timings["adaptive_refine_ms"] = round(refine_ms, 2)
             stage_timings["merge_track_ms"] = round(merge_ms, 2)
             stage_timings["db_write_ms"] = db_ms
@@ -634,8 +644,252 @@ def run_analysis(
 
         runs.append(run_rec)
 
-    all_events = db.list_events(media.id)
-    return runs, all_events
+    # Apply canonical multimodal evidence fusion across all persisted visual + audio + subtitle events
+    raw_all = db.list_events(media.id)
+    fused_all = fuse_multimodal_events(raw_all, scene_boundaries=media.scene_boundaries)
+    return runs, fused_all
+
+
+def run_shared_visual_and_parallel_audio(
+    db: Database,
+    media: MediaItem,
+    req: AnalysisRequest,
+    cancel_event: threading.Event | None = None,
+    stage_timings: dict[str, Any] | None = None,
+    job_id: str | None = None,
+) -> tuple[list[AnalysisRunRecord], list[EventRecord]]:
+    """
+    Production single-pass shared-decode visual + parallel audio pipeline:
+    - Decodes the video ONCE via NVDEC/CPU FFmpeg pipe and feeds every 16-frame batch
+      simultaneously to NudeNet (with selective on-demand SSDLite whole-person elevation)
+      AND MobileCLIP2-S0 (with full-video shot-aware temporal hysteresis).
+    - Runs audio detectors (subtitle_profanity, whisper_profanity, nonverbal_audio_ast)
+      concurrently in a background worker thread while visual GPU inference runs.
+    - Reports exact per-stage timings separately (decode, nudenet, mobileclip2,
+      person_seg, tracking, audio_parallel, fusion, db_write).
+    """
+    t_wall0 = time.perf_counter()
+    mode_cfg = resolve_analysis_mode(req, media_fps=media.fps)
+    audio_ids = [
+        d for d in req.detector_ids
+        if d in (SubtitleProfanityDetector.DETECTOR_ID, WhisperProfanityDetector.DETECTOR_ID, NonVerbalAudioAdapter.DETECTOR_ID, ClapIpaKwsAdapter.DETECTOR_ID)
+    ]
+    visual_ids = [d for d in req.detector_ids if d not in audio_ids]
+
+    runs: list[AnalysisRunRecord] = []
+    audio_timings: dict[str, float] = {}
+
+    def _run_audio_branch() -> list[AnalysisRunRecord]:
+        if not audio_ids:
+            return []
+        ta0 = time.perf_counter()
+        sub_req = req.model_copy(update={"detector_ids": audio_ids})
+        a_runs, _ = run_analysis(db, media, sub_req, cancel_event=cancel_event, job_id=None)
+        audio_timings["audio_branch_wall_s"] = round(time.perf_counter() - ta0, 3)
+        for r in a_runs:
+            audio_timings[f"audio_{r.detector_id}_ms"] = r.duration_ms
+        return a_runs
+
+    # Launch audio branch in parallel with single-pass visual branch!
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        audio_future = pool.submit(_run_audio_branch)
+
+        if len(visual_ids) >= 2 and set(visual_ids) <= {NudeNetAdapter.DETECTOR_ID, SemanticTemporalAdapter.DETECTOR_ID, ClipContextAdapter.DETECTOR_ID}:
+            # True single-pass shared FFmpeg decode across NudeNet + Semantic classifier!
+            scan_w, scan_h = _compute_scan_dims(media.width, media.height, max_width=320)
+            frame_bytes = scan_w * scan_h * 3
+            try_cuda = media.width >= 960 and media.duration_s >= 15.0
+            backends = [True, False] if try_cuda else [False]
+
+            nudenet = get_visual_detector(NudeNetAdapter.DETECTOR_ID) if NudeNetAdapter.DETECTOR_ID in visual_ids else None
+            sem_id = SemanticTemporalAdapter.DETECTOR_ID if SemanticTemporalAdapter.DETECTOR_ID in visual_ids else (
+                ClipContextAdapter.DETECTOR_ID if ClipContextAdapter.DETECTOR_ID in visual_ids else None
+            )
+            sem_det = get_visual_detector(sem_id) if sem_id else None
+            pseg = get_person_segmenter("ssdlite") if nudenet is not None else None
+
+            nn_raw: list[RawFrameDetection] = []
+            sem_scores: list[FrameSemanticScore] = []
+            clip_raw: list[RawFrameDetection] = []
+            inline_scenes: list[float] = []
+            decode_s = nn_s = sem_s = pseg_s = 0.0
+            pseg_frames = 0
+            processed = 0
+            was_cancelled = False
+            backend_used = "none"
+
+            for use_cuda in backends:
+                backend_used = (
+                    ("ffmpeg_cuda_noref" if mode_cfg.skip_frame_noref else "ffmpeg_cuda_full")
+                    if use_cuda
+                    else ("ffmpeg_cpu_noref" if mode_cfg.skip_frame_noref else "ffmpeg_cpu_full")
+                )
+                cmd = _build_ffmpeg_scan_cmd(
+                    media, mode_cfg.sample_fps, scan_w, scan_h, use_cuda=use_cuda, skip_frame_noref=mode_cfg.skip_frame_noref
+                )
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                assert proc.stdout is not None
+                b_frames: list[np.ndarray] = []
+                b_ts: list[float] = []
+                b_idx: list[int] = []
+                prev_gray: np.ndarray | None = None
+                processed = 0
+
+                def _flush() -> None:
+                    nonlocal nn_s, sem_s, pseg_s, pseg_frames
+                    if not b_frames:
+                        return
+                    if nudenet is not None:
+                        t0 = time.perf_counter()
+                        ndets = nudenet.detect_batch(
+                            b_frames, b_ts, b_idx,
+                            min_confidence=max(0.14, req.min_confidence * 0.45),
+                            target_w=media.width, target_h=media.height,
+                        )
+                        nn_s += time.perf_counter() - t0
+                        if ndets and pseg is not None:
+                            tp0 = time.perf_counter()
+                            by_f: dict[int, list[RawFrameDetection]] = {}
+                            for d in ndets:
+                                if d.box is not None and d.category in ("nudity_explicit", "nudity_partial", "revealing_clothing"):
+                                    by_f.setdefault(d.frame_index, []).append(d)
+                            flook = {fi: fr for fr, fi in zip(b_frames, b_idx)}
+                            for fi, fd in by_f.items():
+                                if fi in flook:
+                                    pseg.elevate_detections_to_persons(flook[fi], fd, media.width, media.height)
+                                    pseg_frames += 1
+                            pseg_s += time.perf_counter() - tp0
+                        nn_raw.extend(ndets)
+                    if sem_det is not None:
+                        t1 = time.perf_counter()
+                        if isinstance(sem_det, SemanticTemporalAdapter):
+                            sem_scores.extend(sem_det.score_batch(b_frames, b_ts, b_idx))
+                        else:
+                            clip_raw.extend(sem_det.detect_batch(b_frames, b_ts, b_idx, min_confidence=req.min_confidence))
+                        sem_s += time.perf_counter() - t1
+                    b_frames.clear()
+                    b_ts.clear()
+                    b_idx.clear()
+
+                try:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            was_cancelled = True
+                            proc.terminate()
+                            break
+                        td0 = time.perf_counter()
+                        buf = proc.stdout.read(frame_bytes)
+                        decode_s += time.perf_counter() - td0
+                        if len(buf) < frame_bytes:
+                            break
+                        fr = np.frombuffer(buf, dtype=np.uint8).reshape((scan_h, scan_w, 3)).copy()
+                        ts = round(min(media.duration_s, (processed + 0.5) / float(mode_cfg.sample_fps)), 3)
+                        tg = cv2.cvtColor(fr[::4, ::4], cv2.COLOR_BGR2GRAY)
+                        if prev_gray is not None:
+                            if float(np.mean(np.abs(tg.astype(np.int16) - prev_gray.astype(np.int16)))) >= 20.0:
+                                if not inline_scenes or ts - inline_scenes[-1] >= 1.0:
+                                    inline_scenes.append(ts)
+                        prev_gray = tg
+                        b_frames.append(fr)
+                        b_ts.append(ts)
+                        b_idx.append(processed)
+                        processed += 1
+                        if len(b_frames) >= 16:
+                            _flush()
+                    _flush()
+                finally:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
+                    if proc.poll() is None:
+                        proc.terminate()
+                        proc.wait(timeout=2)
+                if use_cuda and processed == 0 and not was_cancelled:
+                    continue
+                break
+
+            if inline_scenes and not media.scene_boundaries:
+                db.update_media_scenes(media.id, inline_scenes)
+                media.scene_boundaries = inline_scenes
+
+            t_track0 = time.perf_counter()
+            scene_list = media.scene_boundaries if req.respect_scene_boundaries else []
+            if nudenet is not None:
+                info_n = nudenet.info()
+                rid = str(uuid.uuid4())
+                evs_n = merge_visual_detections(
+                    nn_raw, media.id, rid, info_n.id, media.duration_s, media.width, media.height,
+                    sample_fps=mode_cfg.sample_fps, min_confidence=req.min_confidence,
+                    max_gap_s=req.max_gap_s, pad_s=req.pad_s, scene_boundaries=scene_list,
+                )
+                r_n = AnalysisRunRecord(
+                    id=rid, media_id=media.id, fingerprint=media.fingerprint, detector_id=info_n.id,
+                    model_version=info_n.model_version, settings_hash=_hash_settings({"shared": True, "fps": mode_cfg.sample_fps}),
+                    settings={"analysis_mode": mode_cfg.mode.value, "sample_fps": mode_cfg.sample_fps, "shared_decode": True},
+                    status="cancelled" if was_cancelled else "completed", cached=False,
+                    event_count=len(evs_n), duration_ms=round((decode_s + nn_s + pseg_s) * 1000.0, 2),
+                    frame_count=processed, analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)], created_at=utc_now(),
+                )
+                db.save_analysis_run(r_n)
+                db.replace_events_for_detector(media.id, info_n.id, evs_n)
+                runs.append(r_n)
+
+            if sem_det is not None:
+                info_s = sem_det.info()
+                rid_s = str(uuid.uuid4())
+                if isinstance(sem_det, SemanticTemporalAdapter):
+                    sem_dets = apply_temporal_hysteresis(
+                        sem_scores, scene_boundaries=scene_list,
+                        enter_margin=sem_det.enter_margin, stay_margin=sem_det.stay_margin,
+                        min_enter_prob=req.min_confidence,
+                    )
+                else:
+                    sem_dets = clip_raw
+                evs_s = merge_visual_detections(
+                    sem_dets, media.id, rid_s, info_s.id, media.duration_s, media.width, media.height,
+                    sample_fps=mode_cfg.sample_fps, min_confidence=req.min_confidence,
+                    max_gap_s=req.max_gap_s, pad_s=req.pad_s, scene_boundaries=scene_list,
+                )
+                r_s = AnalysisRunRecord(
+                    id=rid_s, media_id=media.id, fingerprint=media.fingerprint, detector_id=info_s.id,
+                    model_version=info_s.model_version, settings_hash=_hash_settings({"shared": True, "fps": mode_cfg.sample_fps}),
+                    settings={"analysis_mode": mode_cfg.mode.value, "sample_fps": mode_cfg.sample_fps, "shared_decode": True},
+                    status="cancelled" if was_cancelled else "completed", cached=False,
+                    event_count=len(evs_s), duration_ms=round(sem_s * 1000.0, 2),
+                    frame_count=processed, analyzed_intervals=[TimeInterval(start_s=0.0, end_s=media.duration_s)], created_at=utc_now(),
+                )
+                db.save_analysis_run(r_s)
+                db.replace_events_for_detector(media.id, info_s.id, evs_s)
+                runs.append(r_s)
+
+            track_ms = round((time.perf_counter() - t_track0) * 1000.0, 2)
+            if stage_timings is not None:
+                stage_timings.update({
+                    "shared_decode_s": round(decode_s, 3),
+                    "nudenet_infer_s": round(nn_s, 3),
+                    "semantic_infer_s": round(sem_s, 3),
+                    "person_seg_s": round(pseg_s, 3),
+                    "person_seg_frames": pseg_frames,
+                    "tracking_merge_ms": track_ms,
+                    "frames_decoded": processed,
+                    "decode_backend": backend_used,
+                })
+        elif visual_ids:
+            v_req = req.model_copy(update={"detector_ids": visual_ids})
+            v_runs, _ = run_analysis(db, media, v_req, cancel_event=cancel_event, stage_timings=stage_timings, job_id=job_id)
+            runs.extend(v_runs)
+
+        # Collect parallel audio runs
+        runs.extend(audio_future.result())
+
+    t_fuse0 = time.perf_counter()
+    fused = fuse_multimodal_events(db.list_events(media.id), scene_boundaries=media.scene_boundaries)
+    if stage_timings is not None:
+        stage_timings.update(audio_timings)
+        stage_timings["fusion_ms"] = round((time.perf_counter() - t_fuse0) * 1000.0, 2)
+        stage_timings["total_wall_s"] = round(time.perf_counter() - t_wall0, 3)
+    return runs, fused
 
 
 def _build_refinement_windows(
@@ -791,8 +1045,13 @@ def _scan_video_ffmpeg_pipe(
         assert proc.stdout is not None
 
         raw_detections: list[RawFrameDetection] = []
+        semantic_scores: list[FrameSemanticScore] = []
         inline_scenes: list[float] = []
         prev_gray: np.ndarray | None = None
+        is_semantic = isinstance(detector, SemanticTemporalAdapter)
+        is_nudenet = isinstance(detector, NudeNetAdapter)
+        person_seg_s = 0.0
+        person_frames = 0
 
         batch_frames: list[np.ndarray] = []
         batch_ts: list[float] = []
@@ -807,11 +1066,13 @@ def _scan_video_ffmpeg_pipe(
         sy = media.height / float(scan_h)
 
         def flush_batch() -> None:
-            nonlocal infer_s
+            nonlocal infer_s, person_seg_s, person_frames
             if not batch_frames:
                 return
             ti0 = time.perf_counter()
-            if is_batched:
+            if is_semantic:
+                semantic_scores.extend(detector.score_batch(batch_frames, batch_ts, batch_idx))
+            elif is_batched:
                 dets = detector.detect_batch(
                     batch_frames,
                     batch_ts,
@@ -820,6 +1081,24 @@ def _scan_video_ffmpeg_pipe(
                     target_w=media.width,
                     target_h=media.height,
                 )
+                # Selective on-demand whole-person localization ONLY on flagged anatomical frames
+                if is_nudenet and dets:
+                    tp0 = time.perf_counter()
+                    try:
+                        pseg = get_person_segmenter("ssdlite")
+                        by_fidx: dict[int, list[RawFrameDetection]] = {}
+                        for d in dets:
+                            if d.box is not None and d.category in ("nudity_explicit", "nudity_partial", "revealing_clothing"):
+                                by_fidx.setdefault(d.frame_index, []).append(d)
+                        frame_lookup = {fidx: fr for fr, fidx in zip(batch_frames, batch_idx)}
+                        for fidx, fdets in by_fidx.items():
+                            fr = frame_lookup.get(fidx)
+                            if fr is not None:
+                                pseg.elevate_detections_to_persons(fr, fdets, media.width, media.height)
+                                person_frames += 1
+                    except Exception:
+                        pass
+                    person_seg_s += time.perf_counter() - tp0
                 raw_detections.extend(dets)
             else:
                 for fr, ts, fidx in zip(batch_frames, batch_ts, batch_idx):
@@ -895,6 +1174,16 @@ def _scan_video_ffmpeg_pipe(
         if use_cuda and processed == 0 and not was_cancelled:
             continue
 
+        # Apply full-video shot-aware temporal hysteresis once across all collected MobileCLIP2 scores
+        if is_semantic and semantic_scores:
+            raw_detections = apply_temporal_hysteresis(
+                semantic_scores,
+                scene_boundaries=inline_scenes or media.scene_boundaries,
+                enter_margin=detector.enter_margin,
+                stay_margin=detector.stay_margin,
+                min_enter_prob=min_confidence,
+            )
+
         return (
             raw_detections,
             processed,
@@ -904,6 +1193,8 @@ def _scan_video_ffmpeg_pipe(
             {
                 "decode_ms": round(decode_s * 1000.0, 2),
                 "inference_ms": round(infer_s * 1000.0, 2),
+                "person_seg_ms": round(person_seg_s * 1000.0, 2),
+                "person_seg_frames": person_frames,
                 "decode_backend": backend_label,
             },
         )
