@@ -98,3 +98,13 @@ Tauri 2 (`src-tauri/`) will bundle the built React static assets and spawn/super
 - **Lexicon & Phonetic G2P (`backend/veil/detectors/profanity_lexicon.py`):** Supports English, French, Modern Standard Arabic, Algerian Darija (Arabic script & Arabizi), curated IPA pronunciation variants, rule-based zero-retrain G2P for custom words, and contrastive confusable-word lists.
 - **Default Spoken Profanity Engine (`whisper_profanity`):** Multilingual Faster-Whisper `base` (INT8, VAD-filtered, word-level timestamps) paired with the multilingual lexicon and automatic subtitle/acoustic event reconciliation in `backend/veil/processing/runner.py`.
 - **Optional Ultra-Fast Open-Vocabulary KWS (`clap_ipa_kws`):** Local `anyspeech/clap-ipa-tiny-speech` + `anyspeech/clap-ipa-tiny-phone` (~64 MB) with cached phonetic keyword banks, shared 50 Hz acoustic feature extraction, multi-scale sliding-window pooling, confusable suppression, and cross-chunk NMS.
+
+
+---
+
+## Spatiotemporal & Multimodal Engine Architecture (v0.7.0)
+- **Persistent Bidirectional Tracker (`backend/veil/processing/tracker.py`, `merger.py`):** 8-state variable-`dt` `BoxKalmanFilter` + Hungarian two-stage ByteTrack association (recovering low-confidence detections down to `0.14`) + offline bidirectional RTS smoothing + occlusion reconnection + velocity-proportional mask expansion + strict shot-boundary termination.
+- **Person-Centered Censorship (`backend/veil/detectors/person_segmenter.py`):** BSD-3-Clause `torchvision` (`ssdlite320_mobilenet_v3` / `maskrcnn_resnet50_fpn_v2`) invoked selectively on flagged frames to map anatomical boxes onto full person instances (`blur_person`, `cover_person`) while preserving unrelated people and scenery.
+- **Hierarchical Semantic & Temporal Understanding (`backend/veil/detectors/semantic_temporal.py`):** Apple `MobileCLIP2-S0/S2` & `OpenCLIP` with shot-aware dual-threshold temporal hysteresis across `kissing`, `sexual_activity`, `suggestive_scene`, `revealing_clothing`, and `nudity_partial`.
+- **Non-Verbal Audio Engine (`backend/veil/detectors/nonverbal_audio.py`):** BSD-3-Clause AudioSet-527 AST with short overlapping windows, contrastive confusable suppression, and optional audio-visual context fusion (`inappropriate_audio`).
+- **Unified PTS Playback & Export (`CinemaViewport.tsx`, `manifest.py`, `renderer.py`):** `requestVideoFrameCallback()` exact presentation-timestamp sync + linear keyframe interpolation consuming the exact same canonical `EditManifest.visual_ops[].regions` used by offline export and strict pre-rendered playback.

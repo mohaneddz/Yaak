@@ -19,3 +19,11 @@
 - [ ] Evaluate NudeNet 320n / candidate replacement models on user-supplied lawful annotated evaluation material.
 - [ ] Independently evaluate and validate dedicated detectors for graphic violence and intimacy/kissing.
 - [ ] Custom user category adapter (zero-shot / custom ONNX) and optional contextual scene classification research.
+
+
+## v0.7.0 Completed Milestones (2026-12-21)
+- [x] Persistent bidirectional ByteTrack-Kalman + RTS tracking with motion-aware mask expansion and shot-cut termination
+- [x] Person-centered whole-person coverage (`blur_person`, `cover_person`) with bystander preservation
+- [x] Hierarchical shot-aware semantic temporal classification (`MobileCLIP2-S0/S2`) & distinct categories (`sexual_activity`, `suggestive_scene`, `inappropriate_audio`)
+- [x] Non-verbal acoustic censorship engine (AudioSet-527 AST) with audio-visual context fusion
+- [x] `Every Frame` screening mode + `requestVideoFrameCallback()` smooth interpolated live playback

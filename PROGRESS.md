@@ -35,3 +35,10 @@
 - **Multilingual Profanity KWS Tournament:** Implemented `CLAP-IPA Tiny/Base` (`backend/veil/detectors/clap_ipa_kws.py`, 64 MB, `1,723.9× RT` across 128-min movie, O(1) 5,000-keyword scaling), upgraded `profanity_lexicon.py` with English, French, MSA Arabic, Algerian Darija (DziriOFN-informed + Arabizi), IPA pronunciation variants, confusable-word suppression, and zero-retrain G2P.
 - **Honest Winner Selection:** Promoted **Multilingual Faster-Whisper `base` INT8 + Multilingual Phonetic Lexicon** (`0.917` held-out F1 vs `0.588` `tiny.en`, `0` FPs on confusable minimal pairs) as default spoken profanity detector with subtitle/acoustic deduplication; kept `clap_ipa_kws` as opt-in experimental adapter.
 - **Settings UI:** Added `Algerian Darija` toggle alongside `English`, `French`, and `Arabic (MSA)` with custom word support.
+
+
+## v0.7.0 — Spatiotemporal Tracking, Person-Centered Censorship & Multimodal Audio (2026-12-21)
+- Replaced greedy IoU tracking with **Persistent Bidirectional ByteTrack-Kalman + RTS + Motion Expansion** (`100.0%` pixel & temporal coverage, `0` uncensored frames, `0.0 ms` max gap across 0.55 s occlusion + low-conf dips, `0` shot-cut bleed, `0.0%` bystander leakage).
+- Added **Person-Centered Whole-Person Policies** (`blur_person`, `cover_person`) backed by BSD-3-Clause `torchvision` (`100%` association, `31.3 MB` VRAM on `ssdlite`).
+- Added **Shot-Aware Temporal Semantic Classifier (`MobileCLIP2-S0`, `168 FPS`, `325 MB` VRAM, `0/6` negative control FPs)** and **Non-Verbal AudioSet AST (`33.8× RT`, `0.0 FP/hr` on confusables)** plus fixed Whisper profanity false-positive suffix rule (`0.880` F1, `91.7%` recall, `82.4%` coverage).
+- Added **`every_frame`** screening mode (`3.7× RT`), verified full 128.2-min 1080p movie analysis in `160.13 s` (`48.0× RT`, `535.9 MB` RAM, `375 MB` VRAM), and upgraded `CinemaViewport.tsx` to `requestVideoFrameCallback()` + linear box interpolation.

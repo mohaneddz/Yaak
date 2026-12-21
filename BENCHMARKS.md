@@ -151,3 +151,36 @@ Full deliverables, raw CSV/JSON, playable before/after examples, and interactive
 - **CLAP-IPA Tiny Keyword Scaling (30 s audio, GPU FP16):** `10` kw (`21.9 ms`, `1,140× RT`), `100` kw (`31.1 ms`), `500` kw (`23.3 ms`), `1,000` kw (`16.5 ms`), `5,000` kw (`30.4 ms`, `822× RT`, bank precompute `428.9 ms`).
 - **Complete 128.2-Minute Movie (`The.Uprising.2026...mkv`):** FFmpeg 16 kHz decode `11.02 s`; CLAP-IPA Tiny FP16 scanned the full 2.1h film in **`4.46 s` (`1,723.9× RT`, `312.4 MB` peak VRAM)**; Faster-Whisper Tiny Multilingual INT8 ran at **`119.9× RT`** (~`64.2 s` full movie).
 - **Production Decision:** Upgraded Veil's default spoken profanity detector from English-only `tiny.en` (`0.588 F1`) to **Multilingual `base` INT8 + EN/FR/MSA/Algerian Darija Phonetic Lexicon (`0.917 F1`)** with subtitle/acoustic deduplication; kept **CLAP-IPA Tiny (`clap_ipa_kws`)** as an opt-in experimental ultra-fast KWS adapter since standalone phonetic similarity did not meet the false-positive target.
+
+
+---
+
+## Spatiotemporal & Multimodal Censorship Upgrade (`v0.7.0`, 2026-12-21)
+
+Full deliverables, tracking videos, mask visualizations, raw JSON, and interactive HTML dashboard:
+`D:\Downloads\Tests\VEIL\Spatiotemporal\10_Reports\spatiotemporal_dashboard.html`
+
+### 1. Tracking A/B Benchmark (Pixel-Verified: Flicker + 0.55 s Occlusion + Fast Diagonal Motion + Shot Cut + Bystander)
+| Tracker | Sensitive Pixel Cov | Temporal Cov | Uncensored Frames | Max Gap | Flicker Transitions | Shot Bleed | Bystander Leakage |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Legacy Greedy IoU | 68.54% | 68.75% | 35 | 800.0 ms | 5 | 0 | 0.0% |
+| **Bidirectional ByteTrack-Kalman + RTS + Motion Expansion** | **100.0%** | **100.0%** | **0** | **0.0 ms** | **1** (entry only) | **0** | **0.0%** |
+
+### 2. Person-Centered Whole-Person Association (BSD-3-Clause `torchvision`)
+- `ssdlite320_mobilenet_v3`: **`100.0%`** association (`19/19`), **`31.3 MB`** peak VRAM, `3.81 s` cold load.
+- `maskrcnn_resnet50_fpn_v2`: **`100.0%`** association (`19/19`), `665.5 MB` peak VRAM, `23.31 s` cold load.
+
+### 3. Semantic & Temporal Tournament (22 Blind Held-Out Clips + Shot-Aware Hysteresis)
+| Model | Speed | Peak VRAM | Kissing F1 | Swimwear F1 | Negative Control FPs |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Apple MobileCLIP2-S0 (`dfndr2b`)** | **168.0 FPS** | **325.3 MB** | 0.800 | **1.000** | **0/6** |
+| Apple MobileCLIP2-S2 (`dfndr2b`) | 120.6 FPS | 391.0 MB | 0.800 | **1.000** | **0/6** |
+| OpenCLIP ViT-B/32 (`laion2b`) | 226.2 FPS | 591.9 MB | 0.800 | **1.000** | **0/6** |
+
+### 4. Acoustic Engines
+- **Improved Faster-Whisper Base Multilingual (v0.7.0, `beam=2`, safe inflection + bigram + short-word padding):** Precision `0.846`, Recall **`0.917`**, **F1 `0.880`**, Temporal Coverage **`82.4%`**, `10.5× RT`.
+- **Non-Verbal AudioSet AST (`MIT/ast-finetuned-audioset-10-10-0.4593`, BSD-3-Clause):** **`0` FPs** across `165.6 s` of exercise/MMA/beach-run/soccer/office/cooking/speech confusables (`0.0 FP/hr`), **`33.8× RT`**, **`375.3 MB`** peak VRAM.
+
+### 5. Analysis Modes & Complete 128.2-Minute 1080p Movie (`The.Uprising.2026...mkv`)
+- Modes on 35 s clip: `fast` (`77.1× RT`), `balanced` (`26.3× RT`), `thorough` (`22.1× RT`), `high_frequency` (`11.7× RT`), **`every_frame` (`3.7× RT`, `840/840` frames)**.
+- **Full 128.2-min 1080p 10-bit HEVC Movie:** Ingest **`41.0 ms`**, Full Visual Analysis **`160.13 s` (`48.0× RT`, `16,084` frames, `ffmpeg_cuda_full`)**, Peak RAM **`535.9 MB`**, Peak VRAM **`375.0 MB`**.
