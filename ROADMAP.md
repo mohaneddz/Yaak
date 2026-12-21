@@ -35,3 +35,10 @@
 - [x] Single-pass shared NVDEC visual decode + concurrent parallel audio execution (`17.23× RT` all-detectors 128.2-min 1080p movie, `675 MB` peak VRAM)
 - [x] Canonical multimodal evidence fusion (`fusion.py`) + 4 built-in profiles (`Balanced`, `Strict`, `Maximum`, `Custom`) + `Adaptive` mode + scene-level Studio review
 - [x] Non-verbal audio positive-recall validation & bug fixes (`1.000` precision, `0.500` recall, `0.0 FP/hr`) + Whisper profanity regression recovery (`0.9167` F1 `base`, `1.000` F1 `small`)
+
+
+## v0.8.1 Completed Milestones (2026-12-21)
+- [x] Persistent person-centric semantic tracking (`BoT-SORT + Optical-Flow CMC + HSV Re-ID + Bidirectional RTS`) verified across 23 real-world clips (`07_swimwear_beach.mp4` gap `4.55 s → 0.04 s`)
+- [x] Decoupled Policy schema (Visual Target × Visual Method + independent Audio & Subtitle actions + spatial/blur/temporal controls + lossless legacy migration + live & export pixelation)
+- [x] Wider resizable/collapsible Studio sidebar with dedicated `Rules` & `Event Review` tabs and expandable category rule cards
+- [x] Library right-click menus, batch selection, prune-missing, clear-library, clear-history, and distinct Numpad-driven Timeline Zoom vs Playback Speed steppers

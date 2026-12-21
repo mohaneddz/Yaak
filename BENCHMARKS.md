@@ -249,3 +249,22 @@ Evaluated on real moving footage against independent Mask R-CNN full-body silhou
 - **Complete All-Detector Wall-Clock Time:** **`446.41 s` (7.44 min) = `17.23×` Realtime** (vs `~802 s` sequential)
 - **Resource Envelope:** Peak RAM **`310.5 MB`**, Peak VRAM **`675.2 MB`** (well within 8 GB RTX 4070 budget)
 - **Fused Output:** `81` events (`12` nudity_explicit, `2` nudity_partial, `21` revealing_clothing, `20` kissing, `10` sexual_activity, `3` profanity, `13` inappropriate_audio).
+
+
+---
+
+## v0.8.1 — Policy UX Redesign & Persistent Person-Centric Tracking (2026-12-21)
+
+Full artifacts, playable before/after exports, timeline strip, UI screenshots, raw CSV/JSON, and HTML dashboard saved under `D:\Downloads\Tests\VEIL\Persistent_Tracking\`.
+
+### 1. Frame-by-Frame Audit of `07_swimwear_beach.mp4` (`297` frames, `v0.7` vs `v0.8.1`)
+- **`v0.7` Legacy (anatomical-only):** Censored `0.00 s → 5.50 s` only (`109 / 246` visible person frames uncensored, **`4.55 s` longest gap**, `67.2%` body pixel coverage).
+- **`v0.8.1` Persistent Person-Centric BoT-SORT + CMC + Re-ID:** Censored **`0.00 s → 10.43 s`** (`1 / 246` uncensored frames = **`99.6%` temporal continuity**, **`0.04 s` longest gap**, **`92.7%` rendered body pixel coverage**, `15.7%` background over-censorship, `0.980` mask stability IoU, **`100.0%` live-vs-strict render consistency**).
+
+### 2. 23-Clip Real-World Benchmark Summary (`v0.7` → `v0.8.1`)
+- **Uncensored Frames (11 Positive Clips):** `491` → **`165`** (`-66.4%`)
+- **Average Rendered Body Pixel Coverage:** `29.4%` → **`60.4%`** (`+31.0 pp`)
+- **Mask Temporal Stability (Avg IoU):** `0.580` → **`0.821`**
+- **Track Fragmentation:** `66` → **`59`** (`vis_rapid_fashion_04`: `24 → 8`; `ho_07_swimwear_pool`: `3 → 1`; `ho_08_swimwear_surf`: `4 → 2`; `18_motion_occlusion`: gap `27.3 s → 0.0 s`, body cov `2.0% → 74.2%`)
+- **Clothed Negative Controls (`n=9`, tightened hysteresis `>=0.50` or `2×>=0.32`):** **`2 / 9` clips** (`25.51 s`, matching `v0.7`'s `2 / 9`; `21_neg_sports`, `ho_18_neg_office`, `ho_20_neg_soccer`, `ho_21_neg_baking`, `17_lowlight_night`, `19_neg_landscape`, `vis_neg_lowlight_08` all `0` FPs)
+- **Efficiency:** Avg `6.66× RT` (`25×–46× RT` on clean shots), Peak RAM `519.3 MB`, Peak VRAM `679.2 MB`.
