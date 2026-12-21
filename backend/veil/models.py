@@ -299,11 +299,13 @@ class PolicyRecord(BaseModel):
     rules: dict[str, PolicyRule]
     updated_at: str
     is_builtin: bool = False
+    conservative_scene_protection: bool = False
 
 
 class PolicyUpdateRequest(BaseModel):
     name: str | None = None
     rules: dict[str, PolicyRule]
+    conservative_scene_protection: bool | None = None
 
 
 class VisualOperation(BaseModel):

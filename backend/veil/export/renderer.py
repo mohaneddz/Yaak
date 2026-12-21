@@ -108,20 +108,35 @@ def _pixelate_roi(roi: np.ndarray, strength: int) -> np.ndarray:
     return cv2.resize(small, (rw, rh), interpolation=cv2.INTER_NEAREST)
 
 
+_RENDER_METHOD_STRENGTH: dict[VisualMethod, int] = {
+    VisualMethod.NONE: 0,
+    VisualMethod.BLUR: 1,
+    VisualMethod.PIXELATE: 2,
+    VisualMethod.OPAQUE_HIDE: 3,
+    VisualMethod.BLACKOUT: 4,
+}
+
+
 def apply_visual_ops_to_frame(
     frame: np.ndarray,
     t: float,
     visual_ops: list[VisualOperation],
 ) -> np.ndarray:
     """
-    Apply all active visual operations (blur, opaque_hide, pixelate, blackout) across
-    sensitive_regions, entire_body, entire_person, or entire_frame at timestamp t.
+    Canonical frame-level visual composition at timestamp t:
+    - Evaluates dominance so a full-frame BLACKOUT/OPAQUE_HIDE immediately conceals the
+      frame without stacking redundant blurs/regions.
+    - Orders surviving ops by ascending protection strength (BLUR -> PIXELATE -> OPAQUE_HIDE
+      -> BLACKOUT) so a weaker blur can never weaken or overwrite opaque coverage.
     """
     h, w = frame.shape[:2]
+    active: list[tuple[int, VisualTarget, VisualMethod, VisualOperation]] = []
+    best_full_strength = 0
+    best_full_op: tuple[VisualMethod, VisualOperation] | None = None
+
     for op in visual_ops:
         if t < op.start_s or t > op.end_s:
             continue
-
         method = op.method or (
             VisualMethod.BLACKOUT if op.action == PolicyAction.COVER_FRAME
             else VisualMethod.OPAQUE_HIDE if op.action in (PolicyAction.COVER_REGION, PolicyAction.COVER_PERSON)
@@ -131,20 +146,40 @@ def apply_visual_ops_to_frame(
             VisualTarget.ENTIRE_FRAME if op.action in (PolicyAction.COVER_FRAME, PolicyAction.OBSCURE_FRAME)
             else VisualTarget.SENSITIVE_REGIONS
         )
-
-        if target == VisualTarget.ENTIRE_FRAME:
-            if method == VisualMethod.BLACKOUT:
-                frame[:, :] = (0, 0, 0)
-            elif method == VisualMethod.OPAQUE_HIDE:
-                frame[:, :] = _parse_bgr_color(op.cover_color)
-            elif method == VisualMethod.PIXELATE:
-                frame = _pixelate_roi(frame, op.blur_strength)
-            elif method == VisualMethod.BLUR:
-                k = max(31, (op.blur_strength * 2) | 1)
-                k = min(k, (min(w, h) // 2) | 1)
-                frame = cv2.GaussianBlur(frame, (k, k), 0)
+        strength = _RENDER_METHOD_STRENGTH.get(method, 1)
+        if strength <= 0:
             continue
+        if target == VisualTarget.ENTIRE_FRAME:
+            if strength > best_full_strength:
+                best_full_strength = strength
+                best_full_op = (method, op)
+        else:
+            active.append((strength, target, method, op))
 
+    # Fast-path dominance: full-frame blackout or opaque hide completely conceals the frame
+    if best_full_op is not None and best_full_strength >= _RENDER_METHOD_STRENGTH[VisualMethod.OPAQUE_HIDE]:
+        f_method, f_op = best_full_op
+        if f_method == VisualMethod.BLACKOUT:
+            frame[:, :] = (0, 0, 0)
+        else:
+            frame[:, :] = _parse_bgr_color(f_op.cover_color)
+        return frame
+
+    # Apply strongest full-frame blur/pixelate first (if any)
+    if best_full_op is not None:
+        f_method, f_op = best_full_op
+        if f_method == VisualMethod.PIXELATE:
+            frame = _pixelate_roi(frame, f_op.blur_strength)
+        elif f_method == VisualMethod.BLUR:
+            k = max(31, (f_op.blur_strength * 2) | 1)
+            k = min(k, (min(w, h) // 2) | 1)
+            frame = cv2.GaussianBlur(frame, (k, k), 0)
+
+    # Only apply region ops strictly stronger than any active full-frame op (or when no full-frame op exists)
+    active.sort(key=lambda item: item[0])
+    for strength, _target, method, op in active:
+        if best_full_strength > 0 and strength <= best_full_strength:
+            continue
         x, y, bw, bh = _interpolate_box_at(op, t, w, h)
         x1 = max(0, min(x, w - 1))
         y1 = max(0, min(y, h - 1))

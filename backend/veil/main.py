@@ -977,6 +977,11 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
             rules=req.rules,
             updated_at=utc_now(),
             is_builtin=existing.is_builtin if existing else False,
+            conservative_scene_protection=(
+                req.conservative_scene_protection
+                if req.conservative_scene_protection is not None
+                else (existing.conservative_scene_protection if existing else False)
+            ),
         )
         return database.save_policy(policy)
 

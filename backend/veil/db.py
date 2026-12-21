@@ -282,14 +282,16 @@ class Database:
             _ensure_column(conn, "analysis_runs", "analyzed_intervals_json", "TEXT NOT NULL DEFAULT '[]'")
             _ensure_column(conn, "events", "uncertain", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, "events", "uncertainty_reason", "TEXT")
+            _ensure_column(conn, "policies", "conservative_scene_protection", "INTEGER NOT NULL DEFAULT 0")
 
             builtin_profiles = build_builtin_profiles()
             for pid, pname, prules in builtin_profiles:
                 row = conn.execute("SELECT id, name, rules_json FROM policies WHERE id = ?", (pid,)).fetchone()
                 if row is None:
+                    default_cons = 1 if pid in ("strict", "maximum") else 0
                     conn.execute(
-                        "INSERT INTO policies (id, name, rules_json, updated_at) VALUES (?, ?, ?, ?)",
-                        (pid, pname, json.dumps(prules), utc_now()),
+                        "INSERT INTO policies (id, name, rules_json, updated_at, conservative_scene_protection) VALUES (?, ?, ?, ?, ?)",
+                        (pid, pname, json.dumps(prules), utc_now(), default_cons),
                     )
                 else:
                     cur_rules = json.loads(row["rules_json"] or "{}")
@@ -657,12 +659,15 @@ class Database:
     def _row_to_policy(self, row: sqlite3.Row) -> PolicyRecord:
         raw_rules = json.loads(row["rules_json"] or "{}")
         rules = {k: PolicyRule(**v) for k, v in raw_rules.items()}
+        keys = row.keys()
+        cons_val = bool(row["conservative_scene_protection"]) if "conservative_scene_protection" in keys else (row["id"] in ("strict", "maximum"))
         return PolicyRecord(
             id=row["id"],
             name=row["name"],
             rules=rules,
             updated_at=row["updated_at"],
             is_builtin=row["id"] in BUILTIN_POLICY_IDS,
+            conservative_scene_protection=cons_val,
         )
 
     def delete_policy(self, policy_id: str) -> bool:
@@ -718,14 +723,21 @@ class Database:
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT INTO policies (id, name, rules_json, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO policies (id, name, rules_json, updated_at, conservative_scene_protection)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     rules_json = excluded.rules_json,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    conservative_scene_protection = excluded.conservative_scene_protection
                 """,
-                (policy.id, policy.name, json.dumps(payload), policy.updated_at),
+                (
+                    policy.id,
+                    policy.name,
+                    json.dumps(payload),
+                    policy.updated_at,
+                    1 if policy.conservative_scene_protection else 0,
+                ),
             )
         return policy
 

@@ -121,6 +121,78 @@ def compute_coverage_report(
     )
 
 
+_METHOD_STRENGTH: dict[VisualMethod, int] = {
+    VisualMethod.NONE: 0,
+    VisualMethod.BLUR: 1,
+    VisualMethod.PIXELATE: 2,
+    VisualMethod.OPAQUE_HIDE: 3,
+    VisualMethod.BLACKOUT: 4,
+    VisualMethod.SKIP_INTERVAL: 5,
+}
+
+
+def compose_canonical_visual_ops(
+    visual_ops: list[VisualOperation],
+    skip_intervals: list[TimeInterval] | None = None,
+) -> list[VisualOperation]:
+    """
+    Resolve overlapping visual censorship operations into a canonical, non-redundant plan:
+    1. Suppresses ops completely subsumed by a skip_interval.
+    2. Suppresses region ops (or weaker full-frame ops) completely covered by an active
+       ENTIRE_FRAME operation of equal or stronger protection (e.g., blackout/opaque_hide
+       dominates stacked blurs/region boxes during an already-obscured scene).
+    3. Orders surviving operations by ascending protection strength (BLUR -> PIXELATE ->
+       OPAQUE_HIDE -> BLACKOUT) so weaker effects can never overwrite stronger opaque coverage.
+    """
+    if not visual_ops:
+        return []
+
+    skips = skip_intervals or []
+    full_frame_ops = [
+        op for op in visual_ops
+        if (op.target == VisualTarget.ENTIRE_FRAME)
+        and _METHOD_STRENGTH.get(op.method or VisualMethod.BLUR, 1) > 0
+    ]
+
+    kept: list[VisualOperation] = []
+    for op in visual_ops:
+        # 1. Completely inside a skip interval?
+        if any(sk.start_s <= op.start_s + 0.02 and sk.end_s >= op.end_s - 0.02 for sk in skips):
+            continue
+
+        op_str = _METHOD_STRENGTH.get(op.method or VisualMethod.BLUR, 1)
+        is_full = op.target == VisualTarget.ENTIRE_FRAME
+
+        # 2. Completely subsumed by an equal-or-stronger full-frame op?
+        subsumed = False
+        for ff in full_frame_ops:
+            if ff is op:
+                continue
+            ff_str = _METHOD_STRENGTH.get(ff.method or VisualMethod.BLUR, 1)
+            covers_time = ff.start_s <= op.start_s + 0.02 and ff.end_s >= op.end_s - 0.02
+            if not covers_time:
+                continue
+            if not is_full and ff_str >= op_str:
+                subsumed = True
+                break
+            if is_full and (ff_str > op_str or (ff_str == op_str and ff.event_id < op.event_id)):
+                subsumed = True
+                break
+        if not subsumed:
+            kept.append(op)
+
+    # 3. Deterministic ascending strength order (strongest opaque/blackout always applied last!)
+    kept.sort(
+        key=lambda o: (
+            _METHOD_STRENGTH.get(o.method or VisualMethod.BLUR, 1),
+            0 if o.target == VisualTarget.ENTIRE_FRAME else 1,
+            o.start_s,
+            o.end_s,
+        )
+    )
+    return kept
+
+
 def compile_edit_manifest(
     media: MediaItem,
     events: list[EventRecord],
@@ -141,7 +213,32 @@ def compile_edit_manifest(
     manual_review_ids: list[str] = []
     uncertain_ids: list[str] = []
 
-    for ev in events:
+    # Synthesize scene-level sexual_activity dynamically when missing (or when conservative
+    # scene protection is enabled on the active profile) without re-running AI inference!
+    effective_events = list(events)
+    if effective_events:
+        from veil.processing.scene_intelligence import build_hierarchical_scene_events
+        has_hier = any(
+            e.category == "sexual_activity" and e.source_model == "hierarchical_scene_intelligence"
+            for e in effective_events
+        )
+        if not has_hier or policy.conservative_scene_protection:
+            base_events = [
+                e for e in effective_events
+                if not (e.category == "sexual_activity" and e.source_model == "hierarchical_scene_intelligence")
+            ]
+            hier_evs = build_hierarchical_scene_events(
+                events=base_events,
+                media_id=media.id,
+                run_id=base_events[0].run_id if base_events else "manifest-scene",
+                duration_s=media.duration_s,
+                scene_boundaries=media.scene_boundaries,
+                conservative_scene_protection=policy.conservative_scene_protection,
+            )
+            if hier_evs:
+                effective_events = sorted(base_events + hier_evs, key=lambda e: (e.start_s, e.end_s))
+
+    for ev in effective_events:
         if ev.review_status == ReviewStatus.REJECTED:
             continue
 
@@ -318,6 +415,7 @@ def compile_edit_manifest(
             )
 
     skip_intervals = merge_intervals(raw_skips)
+    canonical_visual_ops = compose_canonical_visual_ops(visual_ops, skip_intervals)
     keep_segments = compute_keep_segments(media.duration_s, skip_intervals)
     expected_duration = round(sum(seg.end_s - seg.start_s for seg in keep_segments), 3)
 
@@ -333,7 +431,7 @@ def compile_edit_manifest(
         source_duration_s=media.duration_s,
         policy_id=policy.id,
         policy_name=policy.name,
-        visual_ops=visual_ops,
+        visual_ops=canonical_visual_ops,
         audio_ops=audio_ops,
         subtitle_ops=subtitle_ops,
         skip_intervals=skip_intervals,
