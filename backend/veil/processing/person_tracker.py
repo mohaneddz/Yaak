@@ -11,6 +11,11 @@ from scipy.optimize import linear_sum_assignment
 
 from veil.detectors.base import RawFrameDetection
 from veil.detectors.person_segmenter import PersonInstance, PersonSegmenterAdapter, _containment_ratio
+from veil.detectors.pose_fallback import (
+    PoseAnatomicalFallback,
+    PoseObservation,
+    project_body_relative_box,
+)
 from veil.models import EventRecord, ReviewStatus, TrackedBox
 from veil.processing.tracker import BoxKalmanFilter, compute_giou, compute_iou
 
@@ -113,6 +118,7 @@ class PersonObservation:
     person_conf: float
     anatomical_boxes: dict[str, list[tuple[tuple[int, int, int, int], float, str]]] = field(default_factory=dict)
     interpolated: bool = False
+    pose_obs: PoseObservation | None = None
 
 
 @dataclass
@@ -130,6 +136,8 @@ class PersistentPersonTrack:
     missed_frames: int = 0
     # Smoothed body-vs-person relative anchor for sensitive region estimation during detector dropouts
     rel_region_anchor: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
+    # Pose-conditioned skeletal torso-relative coordinates: category -> (du, dv, rw, rh)
+    body_rel_anchor: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
 
     def update_appearance(self, feat: np.ndarray | None, alpha: float = 0.25) -> None:
         if feat is None:
@@ -213,29 +221,54 @@ def _estimate_sensitive_box_from_person(
     rel_anchor: tuple[float, float, float, float] | None,
     frame_w: int,
     frame_h: int,
+    pose_obs: PoseObservation | None = None,
+    body_rel_anchor: tuple[float, float, float, float] | None = None,
+    uncertainty: float = 0.35,
 ) -> tuple[int, int, int, int]:
     """
     Estimate the sensitive region inside a persistent person track during frames where
-    NudeNet dropped out due to pose change / motion, expanding slightly for safety.
+    anatomical detectors drop out (side/rear turns, body rotation, partial occlusion):
+    1. If pose keypoints provide a live skeletal torso frame + saved body-relative coords,
+       project onto the rotated skeleton with uncertainty-conditioned expansion.
+    2. If pose provides a direct torso/pelvis anatomical box (e.g. lateral/rear turn),
+       union conservatively with the body-relative projection.
+    3. Otherwise fall back to the person-box relative anchor with uncertainty-scaled margin.
     """
     px, py, pw, ph = person_box
+    if pose_obs is not None:
+        eff_unc = max(uncertainty, pose_obs.uncertainty)
+        proj: tuple[int, int, int, int] | None = None
+        if pose_obs.torso_frame is not None and body_rel_anchor is not None:
+            proj = project_body_relative_box(body_rel_anchor, pose_obs.torso_frame, eff_unc, frame_w, frame_h)
+        if proj is not None and pose_obs.anatomical_box is not None and pose_obs.viewpoint in ("lateral", "rear", "cropped"):
+            ax, ay, aw, ah = pose_obs.anatomical_box
+            x1 = min(proj[0], ax)
+            y1 = min(proj[1], ay)
+            x2 = max(proj[0] + proj[2], ax + aw)
+            y2 = max(proj[1] + proj[3], ay + ah)
+            return (x1, y1, max(4, x2 - x1), max(4, y2 - y1))
+        if proj is not None:
+            return proj
+        if pose_obs.anatomical_box is not None:
+            return pose_obs.anatomical_box
+
+    expand_mult = 1.25 + max(0.0, min(0.35, uncertainty * 0.35))
     if rel_anchor is not None:
         rx, ry, rw, rh = rel_anchor
-        # Expand conservatively (+25% size) during dropout frames so edges never leak
         cx = px + (rx + rw * 0.5) * pw
         cy = py + (ry + rh * 0.5) * ph
-        ew = max(24.0, rw * pw * 1.25)
-        eh = max(24.0, rh * ph * 1.25)
+        ew = max(24.0, rw * pw * expand_mult)
+        eh = max(24.0, rh * ph * expand_mult)
         x1 = max(0, int(round(cx - ew * 0.5)))
         y1 = max(0, int(round(cy - eh * 0.5)))
         x2 = min(frame_w, int(round(cx + ew * 0.5)))
         y2 = min(frame_h, int(round(cy + eh * 0.5)))
         return (x1, y1, max(4, x2 - x1), max(4, y2 - y1))
-    # Default torso band (15%-75% height)
-    x1 = max(0, int(round(px + pw * 0.10)))
-    y1 = max(0, int(round(py + ph * 0.15)))
-    x2 = min(frame_w, int(round(px + pw * 0.90)))
-    y2 = min(frame_h, int(round(py + ph * 0.78)))
+    # Default torso band (15%-78% height)
+    x1 = max(0, int(round(px + pw * 0.08)))
+    y1 = max(0, int(round(py + ph * 0.14)))
+    x2 = min(frame_w, int(round(px + pw * 0.92)))
+    y2 = min(frame_h, int(round(py + ph * 0.80)))
     return (x1, y1, max(4, x2 - x1), max(4, y2 - y1))
 
 
@@ -480,6 +513,8 @@ def synthesize_persistent_person_events(
     min_multi_conf: float = 0.22,
     pad_s: float = 0.25,
     interp_step_s: float = 0.1,
+    frames_by_t: dict[float, np.ndarray] | None = None,
+    pose_estimator: PoseAnatomicalFallback | None = None,
 ) -> list[EventRecord]:
     """
     Convert persistent person tracks with accumulated sensitive evidence into
@@ -606,9 +641,53 @@ def synthesize_persistent_person_events(
 
         for cat, accum_conf, ev_hits, top_label in confirmed_cats:
             rel_anchor = tr.rel_region_anchor.get(cat)
+            # Selective pose-conditioned calibration & dropout propagation (ONLY on confirmed tracks!)
+            pose_prop_count = 0
+            vp_counts: dict[str, int] = {}
+            if pose_estimator is not None and frames_by_t:
+                # 1. Calibrate skeletal body-relative coordinates from up to 3 observed hit frames
+                cal_done = 0
+                for pbox_tb in smooth_person_kf:
+                    t_key = round(pbox_tb.timestamp_s, 3)
+                    obs_match = obs_by_t.get(t_key)
+                    anat_list = obs_match.anatomical_boxes.get(cat, []) if obs_match else []
+                    fr_bgr = frames_by_t.get(t_key)
+                    if anat_list and fr_bgr is not None and cal_done < 3:
+                        p_obs = obs_match.pose_obs if obs_match else None
+                        if p_obs is None:
+                            p_obs = pose_estimator.observe_person_pose(
+                                fr_bgr, (pbox_tb.x, pbox_tb.y, pbox_tb.w, pbox_tb.h),
+                                frame_width, frame_height, category=cat,
+                            )
+                            if obs_match:
+                                obs_match.pose_obs = p_obs
+                        if p_obs.torso_frame is not None:
+                            ax1 = min(a[0][0] for a in anat_list)
+                            ay1 = min(a[0][1] for a in anat_list)
+                            ax2 = max(a[0][0] + a[0][2] for a in anat_list)
+                            ay2 = max(a[0][1] + a[0][3] for a in anat_list)
+                            tcx, tcy, tsw, tsh = p_obs.torso_frame
+                            du = (0.5 * (ax1 + ax2) - tcx) / max(1.0, tsw)
+                            dv = (0.5 * (ay1 + ay2) - tcy) / max(1.0, tsh)
+                            rw = max(0.25, (ax2 - ax1) / max(1.0, tsw))
+                            rh = max(0.25, (ay2 - ay1) / max(1.0, tsh))
+                            if cat in tr.body_rel_anchor:
+                                odu, odv, orw, orh = tr.body_rel_anchor[cat]
+                                tr.body_rel_anchor[cat] = (
+                                    0.6 * odu + 0.4 * du,
+                                    0.6 * odv + 0.4 * dv,
+                                    max(orw, 0.5 * orw + 0.5 * rw),
+                                    max(orh, 0.5 * orh + 0.5 * rh),
+                                )
+                            else:
+                                tr.body_rel_anchor[cat] = (du, dv, rw, rh)
+                            cal_done += 1
+
+            body_rel = tr.body_rel_anchor.get(cat)
             sens_keyframes: list[TrackedBox] = []
             for pbox_tb in smooth_person_kf:
-                obs_match = obs_by_t.get(round(pbox_tb.timestamp_s, 3))
+                t_key = round(pbox_tb.timestamp_s, 3)
+                obs_match = obs_by_t.get(t_key)
                 anat_list = obs_match.anatomical_boxes.get(cat, []) if obs_match else []
                 if anat_list:
                     # Union all anatomical detections of this category on this person on this frame
@@ -626,12 +705,26 @@ def synthesize_persistent_person_events(
                         )
                     )
                 else:
-                    # Persistent semantic propagation: estimate sensitive region from persistent person box!
+                    # Pose-conditioned viewpoint-aware propagation during side/rear/rotation dropouts!
+                    p_obs = obs_match.pose_obs if obs_match else None
+                    if p_obs is None and pose_estimator is not None and frames_by_t and t_key in frames_by_t:
+                        p_obs = pose_estimator.observe_person_pose(
+                            frames_by_t[t_key], (pbox_tb.x, pbox_tb.y, pbox_tb.w, pbox_tb.h),
+                            frame_width, frame_height, category=cat,
+                        )
+                        if obs_match:
+                            obs_match.pose_obs = p_obs
+                    if p_obs is not None:
+                        pose_prop_count += 1
+                        vp_counts[p_obs.viewpoint] = vp_counts.get(p_obs.viewpoint, 0) + 1
                     ex, ey, ew, eh = _estimate_sensitive_box_from_person(
                         (pbox_tb.x, pbox_tb.y, pbox_tb.w, pbox_tb.h),
                         rel_anchor,
                         frame_width,
                         frame_height,
+                        pose_obs=p_obs,
+                        body_rel_anchor=body_rel,
+                        uncertainty=p_obs.uncertainty if p_obs is not None else 0.45,
                     )
                     sens_keyframes.append(
                         TrackedBox(
@@ -681,6 +774,8 @@ def synthesize_persistent_person_events(
                         "evidence_frame_count": ev_hits,
                         "observed_person_frames": len(tr.observations),
                         "propagated_frame_count": max(0, len(tr.observations) - ev_hits),
+                        "pose_propagated_frames": pose_prop_count,
+                        "viewpoint_counts": vp_counts,
                         "person_localized_ratio": 1.0,
                         "localization_reliable": True,
                         "person_regions": [b.model_dump() for b in dense_person],

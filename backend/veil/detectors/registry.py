@@ -60,6 +60,14 @@ def get_nonverbal_audio_detector() -> NonVerbalAudioAdapter:
     return NonVerbalAudioAdapter()
 
 
+@lru_cache(maxsize=1)
+def get_pose_fallback() -> "PoseAnatomicalFallback | None":
+    from veil.detectors.pose_fallback import PoseAnatomicalFallback
+    if not PoseAnatomicalFallback.is_available():
+        return None
+    return PoseAnatomicalFallback()
+
+
 def get_visual_detector(detector_id: str) -> VisualDetector:
     if detector_id == NudeNetAdapter.DETECTOR_ID:
         return get_nudenet_detector()

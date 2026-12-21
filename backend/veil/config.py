@@ -19,7 +19,7 @@ API_PORT = int(os.environ.get("VEIL_PORT", "8765"))
 
 # Explicit pipeline component versions for deterministic cache invalidation
 SCENE_DETECT_VERSION = "hist-mad-v2.0"
-TRACKER_VERSION = "hierarchical-asymmetric-botsort-v3.0"
+TRACKER_VERSION = "pose-conditioned-hierarchical-botsort-v3.1"
 RENDERER_VERSION = "veil-canonical-render-v3.0"
 POLICY_SCHEMA_VERSION = "decoupled-scene-v3.0"
 

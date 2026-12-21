@@ -23,6 +23,7 @@ from veil.detectors.registry import (
     get_clap_ipa_kws_detector,
     get_nonverbal_audio_detector,
     get_person_segmenter,
+    get_pose_fallback,
     get_semantic_temporal_detector,
     get_subtitle_profanity_detector,
     get_visual_detector,
@@ -293,6 +294,8 @@ def _run_persistent_person_pass(
                 max_occlusion_s=1.8,
                 reid_sim_threshold=0.55,
             )
+            pose_est = get_pose_fallback()
+            frames_by_t = {round(t, 3): fr for t, fr in zip(tss, frs)}
             pevs = synthesize_persistent_person_events(
                 person_tracks=tracks,
                 media_id=media.id,
@@ -305,6 +308,8 @@ def _run_persistent_person_pass(
                 min_strong_conf=max(0.48, req.min_confidence + 0.05),
                 min_multi_conf=0.32,
                 pad_s=req.pad_s,
+                frames_by_t=frames_by_t,
+                pose_estimator=pose_est,
             )
             all_person_events.extend(pevs)
             for idx, d in win_dets:
