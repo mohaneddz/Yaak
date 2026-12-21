@@ -42,3 +42,7 @@
 - [x] Decoupled Policy schema (Visual Target × Visual Method + independent Audio & Subtitle actions + spatial/blur/temporal controls + lossless legacy migration + live & export pixelation)
 - [x] Wider resizable/collapsible Studio sidebar with dedicated `Rules` & `Event Review` tabs and expandable category rule cards
 - [x] Library right-click menus, batch selection, prune-missing, clear-library, clear-history, and distinct Numpad-driven Timeline Zoom vs Playback Speed steppers
+- [x] **v0.9.0:** Application-wide strict Veil lavender/muted-purple/dark-ink palette audit & responsive verification (`1440×900` and `1100×720`)
+- [x] **v0.9.0:** Context-sensitive Profiles & Viewing Rules with single-line profile CRUD header, `Ctrl+S` save, and built-in preset protection
+- [x] **v0.9.0:** Persisted `Use cached` toggle, explicit versioned cache keys, manual-edit-preserving cache clear, and real instrumented stage/ETA progress
+- [x] **v0.9.0:** 3-mode Viewing Protection (`Unfiltered preview`, `Screen current frame` exact-PTS, `Protected playback` async lookahead with seek reprioritization)

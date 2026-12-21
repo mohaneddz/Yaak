@@ -268,3 +268,40 @@ Full artifacts, playable before/after exports, timeline strip, UI screenshots, r
 - **Track Fragmentation:** `66` → **`59`** (`vis_rapid_fashion_04`: `24 → 8`; `ho_07_swimwear_pool`: `3 → 1`; `ho_08_swimwear_surf`: `4 → 2`; `18_motion_occlusion`: gap `27.3 s → 0.0 s`, body cov `2.0% → 74.2%`)
 - **Clothed Negative Controls (`n=9`, tightened hysteresis `>=0.50` or `2×>=0.32`):** **`2 / 9` clips** (`25.51 s`, matching `v0.7`'s `2 / 9`; `21_neg_sports`, `ho_18_neg_office`, `ho_20_neg_soccer`, `ho_21_neg_baking`, `17_lowlight_night`, `19_neg_landscape`, `vis_neg_lowlight_08` all `0` FPs)
 - **Efficiency:** Avg `6.66× RT` (`25×–46× RT` on clean shots), Peak RAM `519.3 MB`, Peak VRAM `679.2 MB`.
+
+---
+
+## v0.9.0 Progressive Analysis, PTS Screening & Cache Verification (`2026-12-21`)
+
+Full metrics, raw JSON, safe UI screenshots, and self-contained HTML dashboard archived at `D:\Downloads\Tests\VEIL\Progressive_Analysis\` (`05_Reports/progressive_analysis_dashboard.html`).
+
+### 1. Exact-PTS Single-Frame Screening & Lookahead (`07_swimwear_beach.mp4`, 12.4 s)
+| Measurement | Result | Notes |
+|---|---:|---|
+| Cold first-frame screen (`t=0.0 s`) | `3126.1 ms` | Includes ONNX/SSDLite cold load; `flagged=true` |
+| Warm LRU cache hit (same PTS) | `0.2 ms` | Bounded 256-entry PTS cache |
+| Warm new-PTS frame screen (`t=4.2 s`) | `137.4 ms` | `flagged=true` |
+| Protected playback start (lookahead) | `2.729 s` | `safe_to_play=true`, `100%` coverage, `1` persistent track |
+
+### 2. Progressive Lookahead & Seek Recovery on 128.21-Min 1080p HEVC Movie
+Source: `The.Uprising.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir.mkv` (1080p 10-bit HEVC, 128.21 min)
+| Operation | Measured Latency | Verification |
+|---|---:|---|
+| Exact-PTS screen at `00:00` | `98.6 ms` | Single-frame visual screen (not continuous audio/video) |
+| Exact-PTS screen at `75:00` | `267.3 ms` | Fast keyframe seek + exact-PTS frame extraction |
+| Protected playback start (`20 s` initial chunk) | `6.987 s` | Ready to play without scanning the full 2+ hour movie |
+| Seek recovery at `35:00` (`20 s` chunk) | `7.612 s` | Obsolete work cancelled; seek target prioritized |
+| Seek recovery at `75:00` (`20 s` chunk) | `7.518 s` | Prior chunks preserved (`3` analyzed intervals retained) |
+| Revisit `00:00` | Instant (`already_covered=true`) | Zero redundant re-computation |
+| Peak RAM / Peak VRAM | `347.1 MB` / `34.3 MB` | Bounded progressive memory footprint |
+
+### 3. Analysis Cache Hit, Bypass & Manual-Edit Preservation
+- Fresh run (`use_cache=False`): `cached=false`
+- Matching cached run (`use_cache=True`): `cached=true` in `2.22 ms`
+- Explicit cache bypass (`use_cache=False`): `cached=false` (fresh inference executed, stale results not silently reused)
+- Manual annotations & event edits (`manual_edited=1`): **`100% preserved`** across both fresh re-analysis and `Clear Analysis Cache`
+
+### 4. Rejected Ablation — Blind Multi-Scale Person-Crop Rescue (Honest Negative Result)
+- Tested blind NudeNet person-cropping and zero-shot MobileCLIP2-S0 on distant/small shirtless torso clips (`ho_10_torso_calisthenics.mp4`, `09_torso_boxing.mp4`) vs clothed negatives (`21_neg_sports`, `ho_18_neg_office`, `ho_20_neg_soccer`).
+- Blind person-cropping gave `0/12 -> 0/12` recall gain on calisthenics/boxing while adding `+1/12` false positive on clothed sports; MobileCLIP2-S0 margins were negative (`-0.013` / `-0.016`) vs `+0.004` on clothed sports.
+- **Decision:** Rejected (`enable_multiscale_crop=False`) rather than shipping an unvalidated heuristic that increases false censorship.
