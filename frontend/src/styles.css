@@ -223,10 +223,47 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 22px;
+  padding: 0 12px 0 22px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   gap: 16px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.window-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
+  height: 28px;
+}
+
+.win-btn {
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.win-btn:hover {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-ivory);
+}
+
+.win-btn-close:hover {
+  background: rgba(217, 83, 99, 0.24);
+  color: #ff9aa6;
 }
 
 .topbar-left {

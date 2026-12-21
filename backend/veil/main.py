@@ -48,6 +48,7 @@ ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "tauri://localhost",
     "http://tauri.localhost",
+    "https://tauri.localhost",
 ]
 
 

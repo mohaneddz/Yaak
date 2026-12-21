@@ -14,6 +14,7 @@ import { CinemaViewport } from "./components/CinemaViewport";
 import { MultitrackTimeline } from "./components/MultitrackTimeline";
 import { StudioInspector } from "./components/StudioInspector";
 import { VeilEmblem } from "./components/VeilEmblem";
+import { WindowControls } from "./components/WindowControls";
 import type {
   CoverageReport,
   DetectorInfo,
@@ -522,13 +523,13 @@ export default function App() {
 
       {/* Main application column */}
       <div className="veil-main">
-        <header className="topbar">
-          <div className="topbar-left">
-            <span className="wordmark">veil.</span>
-            <span className="topbar-divider" />
-            <span className="view-label">{VIEW_LABELS[view]}</span>
+        <header className="topbar" data-tauri-drag-region>
+          <div className="topbar-left" data-tauri-drag-region>
+            <span className="wordmark" data-tauri-drag-region>veil.</span>
+            <span className="topbar-divider" data-tauri-drag-region />
+            <span className="view-label" data-tauri-drag-region>{VIEW_LABELS[view]}</span>
             {activeMedia && view === "studio" && (
-              <span className="dim mono" style={{ fontSize: 11.5, marginLeft: 4 }}>
+              <span className="dim mono" data-tauri-drag-region style={{ fontSize: 11.5, marginLeft: 4 }}>
                 {activeMedia.filename}
               </span>
             )}
@@ -560,6 +561,8 @@ export default function App() {
                 <Upload size={14} /> Export
               </span>
             </button>
+
+            <WindowControls />
           </div>
         </header>
 
