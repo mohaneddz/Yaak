@@ -470,7 +470,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     </div>
 
                     <div className="status-dot-label" title={cov?.coverage_summary ?? "Not yet scanned"}>
-                      <span className={isAnalyzed ? "dot-sage" : "dot-amber"} />
+                      <span className={isAnalyzed ? "dot-ready" : "dot-pending"} />
                       <span style={{ fontSize: 11 }}>
                         {cov?.coverage_summary ?? "Not yet scanned — unverified"}
                       </span>

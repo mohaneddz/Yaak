@@ -1,6 +1,7 @@
 import type {
   AnalysisMode,
   AnalysisRunRecord,
+  AppSettings,
   CoverageReport,
   DetectorInfo,
   EditManifest,
@@ -61,10 +62,25 @@ export const api = {
       thumbnails_bytes: number;
       subtitles_bytes: number;
       total_bytes: number;
+      analysis_runs_count?: number;
     }>("/api/system/cache"),
   clearCache: () =>
-    apiFetch<{ freed_bytes: number; total_bytes: number }>("/api/system/cache", {
+    apiFetch<{ freed_bytes: number; total_bytes: number; analysis_runs_count?: number }>("/api/system/cache", {
       method: "DELETE",
+    }),
+  clearAnalysisCache: (mediaId?: string, preserveManual = true) => {
+    const params = new URLSearchParams({ preserve_manual: preserveManual ? "true" : "false" });
+    if (mediaId) params.set("media_id", mediaId);
+    return apiFetch<{ deleted_runs: number; deleted_events: number; analysis_runs_count: number }>(
+      `/api/system/analysis-cache?${params.toString()}`,
+      { method: "DELETE" },
+    );
+  },
+  getAppSettings: () => apiFetch<AppSettings>("/api/settings/app"),
+  saveAppSettings: (patch: Partial<AppSettings>) =>
+    apiFetch<AppSettings>("/api/settings/app", {
+      method: "PUT",
+      body: JSON.stringify(patch),
     }),
   getProfanitySettings: () =>
     apiFetch<{ languages: string[]; custom_terms: string[] }>("/api/settings/profanity"),
@@ -125,6 +141,20 @@ export const api = {
       }),
     }),
   getCoverage: (mediaId: string) => apiFetch<CoverageReport>(`/api/media/${mediaId}/coverage`),
+  screenFrame: (mediaId: string, t: number, policyId = "default") =>
+    apiFetch<{
+      timestamp_s: number;
+      actual_pts_s: number;
+      flagged: boolean;
+      visual_ops: EditManifest["visual_ops"];
+      skip_frame: boolean;
+      cached: boolean;
+      latency_ms: number;
+      scope_note: string;
+    }>(
+      `/api/media/${mediaId}/screen-frame?t=${encodeURIComponent(t.toFixed(3))}&policy_id=${encodeURIComponent(policyId)}`,
+      { method: "POST" },
+    ),
   screenFirstFrame: (mediaId: string, policyId = "default") =>
     apiFetch<{
       flagged: boolean;
@@ -132,6 +162,42 @@ export const api = {
       skip_first_frame: boolean;
       latency_ms: number;
     }>(`/api/media/${mediaId}/screen-first-frame?policy_id=${encodeURIComponent(policyId)}`, {
+      method: "POST",
+    }),
+  startLookahead: (
+    mediaId: string,
+    payload: {
+      position_s: number;
+      window_s?: number;
+      continue_background?: boolean;
+      sample_fps?: number;
+      wait_first_chunk?: boolean;
+    },
+  ) =>
+    apiFetch<{
+      scheduled: boolean;
+      already_covered?: boolean;
+      in_progress?: boolean;
+      job_id?: string;
+      safe_to_play: boolean;
+      position_s: number;
+      coverage: CoverageReport;
+    }>(`/api/media/${mediaId}/lookahead`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getLookaheadStatus: (mediaId: string, t: number, bufferS = 4.0) =>
+    apiFetch<{
+      media_id: string;
+      position_s: number;
+      safe_to_play: boolean;
+      lookahead_running: boolean;
+      job: JobStatus | null;
+      last_error: string | null;
+      coverage: CoverageReport;
+    }>(`/api/media/${mediaId}/lookahead-status?t=${encodeURIComponent(t.toFixed(3))}&buffer_s=${bufferS}`),
+  cancelLookahead: (mediaId: string) =>
+    apiFetch<{ cancelled: boolean; media_id: string }>(`/api/media/${mediaId}/lookahead/cancel`, {
       method: "POST",
     }),
   getJob: (jobId: string) => apiFetch<JobStatus>(`/api/jobs/${jobId}`),
@@ -151,11 +217,13 @@ export const api = {
       region_margin_pct: number;
       respect_scene_boundaries: boolean;
       force_rerun: boolean;
+      use_cache?: boolean;
       job_id?: string;
     },
   ) =>
     apiFetch<{
       job_id: string;
+      cache_status?: string;
       runs: AnalysisRunRecord[];
       events: EventRecord[];
       coverage: CoverageReport;
@@ -170,6 +238,29 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   listPolicies: () => apiFetch<PolicyRecord[]>("/api/policies"),
+  createPolicy: (name: string, cloneFromId = "default") =>
+    apiFetch<PolicyRecord>("/api/policies", {
+      method: "POST",
+      body: JSON.stringify({ name, clone_from_id: cloneFromId }),
+    }),
+  renamePolicy: (policyId: string, name: string) =>
+    apiFetch<PolicyRecord>(`/api/policies/${policyId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+  duplicatePolicy: (policyId: string, name?: string) =>
+    apiFetch<PolicyRecord>(`/api/policies/${policyId}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify({ name: name ?? "" }),
+    }),
+  deletePolicy: (policyId: string) =>
+    apiFetch<{ deleted: boolean; policy_id: string }>(`/api/policies/${policyId}`, {
+      method: "DELETE",
+    }),
+  resetPolicy: (policyId: string) =>
+    apiFetch<PolicyRecord>(`/api/policies/${policyId}/reset`, {
+      method: "POST",
+    }),
   savePolicy: (policyId: string, name: string, rules: Record<string, PolicyRule>) =>
     apiFetch<PolicyRecord>(`/api/policies/${policyId}`, {
       method: "PUT",

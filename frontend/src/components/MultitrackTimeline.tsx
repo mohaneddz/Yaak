@@ -13,13 +13,15 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { api } from "../api";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
-import type { CoverageReport, EditManifest, EventRecord, ReviewStatus } from "../types";
+import type { CoverageReport, EditManifest, EventRecord, ReviewStatus, ViewingProtectionMode } from "../types";
 import { formatShortTime, humanCategory } from "../utils/format";
 
 const ZOOM_LEVELS = [1, 1.5, 2, 3, 4, 6, 8, 12];
 
 interface MultitrackTimelineProps {
+  mediaId: string;
   durationS: number;
   currentTimeS: number;
   hasAudio: boolean;
@@ -29,7 +31,10 @@ interface MultitrackTimelineProps {
   manifest: EditManifest | null;
   coverage: CoverageReport | null;
   selectedEventId: string | null;
+  useCachedAnalysis: boolean;
+  viewingProtectionMode: ViewingProtectionMode;
   busy: boolean;
+  onToggleUseCache: (next: boolean) => void;
   onSeek: (t: number) => void;
   onSelectEvent: (ev: EventRecord) => void;
   onReviewEvent: (ev: EventRecord, status: ReviewStatus) => void;
@@ -38,6 +43,7 @@ interface MultitrackTimelineProps {
 }
 
 export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
+  mediaId,
   durationS,
   currentTimeS,
   hasAudio,
@@ -47,7 +53,10 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
   manifest,
   coverage,
   selectedEventId,
+  useCachedAnalysis,
+  viewingProtectionMode,
   busy,
+  onToggleUseCache,
   onSeek,
   onSelectEvent,
   onReviewEvent,
@@ -58,6 +67,7 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
   const [zoomIdx, setZoomIdx] = useState(0);
   const [eventFilter, setEventFilter] = useState<"all" | "review">("all");
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; ev: EventRecord } | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{ pct: number; t: number } | null>(null);
 
   const zoom = ZOOM_LEVELS[zoomIdx] ?? 1;
 
@@ -195,8 +205,29 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
             </span>
           </button>
 
+          <label
+            className="veil-switch"
+            title={
+              useCachedAnalysis
+                ? "Reuse valid cached analysis when settings and model versions match"
+                : "Bypass cache and run fresh detection, scene cuts, and tracking"
+            }
+            style={{ fontSize: 11.5 }}
+          >
+            <input
+              type="checkbox"
+              checked={useCachedAnalysis}
+              disabled={busy}
+              onChange={(e) => onToggleUseCache(e.target.checked)}
+            />
+            <span className="switch-track">
+              <span className="switch-thumb" />
+            </span>
+            <span>Use cached</span>
+          </label>
+
           <span className="status-dot-label" title={coverageTooltip}>
-            <span className={coverage?.fully_analyzed ? "dot-sage" : "dot-amber"} />
+            <span className={coverage?.fully_analyzed ? "dot-ready" : "dot-pending"} />
             {conciseCoverage}
           </span>
 
@@ -206,8 +237,8 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
               style={{
                 padding: "3px 8px",
                 fontSize: 11.5,
-                color: "#e5af68",
-                border: "1px solid var(--amber-border)",
+                color: "var(--lilac-bright)",
+                border: "1px dashed var(--lilac-border)",
                 borderRadius: 999,
               }}
               title="Jump to next event awaiting review"
@@ -278,9 +309,40 @@ export const MultitrackTimeline: React.FC<MultitrackTimelineProps> = ({
 
       <div style={{ overflowX: zoom > 1 ? "auto" : "hidden" }}>
         <div className="multitrack-grid" style={{ minWidth: zoom > 1 ? `${zoom * 100}%` : undefined }}>
-          {/* Ruler row */}
+          {/* Ruler row with safe hover thumbnail preview */}
           <div className="ruler-corner" />
-          <div className="ruler-bar" onClick={handleTrackSeek} title="Click to seek">
+          <div
+            className="ruler-bar"
+            onClick={handleTrackSeek}
+            onMouseMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              const quantizedT = Math.round(ratio * safeDur * 2) / 2;
+              setHoverInfo({ pct: ratio * 100, t: quantizedT });
+            }}
+            onMouseLeave={() => setHoverInfo(null)}
+            title="Click to seek"
+          >
+            {hoverInfo && (
+              <div
+                className="timeline-hover-preview"
+                style={{ left: `${Math.max(8, Math.min(92, hoverInfo.pct))}%` }}
+              >
+                <img
+                  src={api.previewUrl(
+                    mediaId,
+                    hoverInfo.t,
+                    viewingProtectionMode !== "unfiltered" ||
+                      !(coverage?.analyzed_intervals.some(
+                        (iv) => hoverInfo.t >= iv.start_s && hoverInfo.t <= iv.end_s,
+                      ) ?? false),
+                  )}
+                  alt=""
+                  className={viewingProtectionMode !== "unfiltered" ? "blurred" : ""}
+                />
+                <div className="timeline-hover-time mono">{formatShortTime(hoverInfo.t)}</div>
+              </div>
+            )}
             {ticks.map((t, idx) => (
               <span
                 key={idx}

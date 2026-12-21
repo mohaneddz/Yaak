@@ -24,7 +24,6 @@ import type {
 import {
   ACTION_LABELS,
   AUDIO_ACTION_LABELS,
-  CATEGORY_META,
   SUBTITLE_ACTION_LABELS,
   VISIBLE_CATEGORIES,
   VISUAL_METHOD_LABELS,
@@ -132,9 +131,9 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
     nudity_explicit: true,
     revealing_clothing: true,
   });
+  const [advAudioCats, setAdvAudioCats] = useState<Record<string, boolean>>({});
   const [showTech, setShowTech] = useState(false);
 
-  // Switch automatically to Event Review tab when an event is clicked on the timeline
   useEffect(() => {
     if (selectedEvent) {
       setActiveTab("review");
@@ -207,11 +206,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
 
   return (
     <aside className="inspector-shell" style={{ width }}>
-      <div
-        className="inspector-resizer"
-        onMouseDown={startResize}
-        title="Drag to resize sidebar"
-      />
+      <div className="inspector-resizer" onMouseDown={startResize} title="Drag to resize sidebar" />
 
       <div className="inspector-top-bar">
         <div className="inspector-tabs" role="tablist">
@@ -235,7 +230,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
             <ListChecks size={13} />
             <span>Event Review</span>
             {events.length > 0 && (
-              <span className={`tab-count ${pendingIds.length > 0 ? "amber" : ""}`}>
+              <span className={`tab-count ${pendingIds.length > 0 ? "pending" : ""}`}>
                 {pendingIds.length > 0 ? pendingIds.length : events.length}
               </span>
             )}
@@ -279,22 +274,26 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
               <div className="stack" style={{ gap: 8 }}>
                 {orderedCategories.map((cat) => {
                   const rule = policy.rules[cat];
-                  const meta = CATEGORY_META[cat];
+                  const isProfanity = cat === "profanity";
+                  const isNonVerbal = cat === "inappropriate_audio";
+                  const isSexualActivity = cat === "sexual_activity";
+                  const isVisual = !isProfanity && !isNonVerbal;
+
                   const isEnabled = rule.enabled !== undefined ? rule.enabled : rule.action !== "ignore";
                   const isOpen = Boolean(expandedCats[cat]);
                   const vt: VisualTarget = rule.visual_target ?? "none";
                   const vm: VisualMethod = rule.visual_method ?? "none";
                   const aa: AudioAction = rule.audio_action ?? "original";
                   const sa: SubtitleAction = rule.subtitle_action ?? "original";
-                  const isDialogue = meta?.kind === "dialogue";
+
+                  const hasMargin = isVisual && vt !== "none" && vt !== "entire_frame" && vm !== "none" && vm !== "blackout" && vm !== "skip_interval";
+                  const hasStrength = isVisual && (vm === "blur" || vm === "pixelate");
 
                   return (
                     <div key={cat} className={`rule-card ${isEnabled ? "enabled" : ""}`}>
                       <div
                         className="rule-card-header"
-                        onClick={() =>
-                          setExpandedCats((prev) => ({ ...prev, [cat]: !prev[cat] }))
-                        }
+                        onClick={() => setExpandedCats((prev) => ({ ...prev, [cat]: !prev[cat] }))}
                       >
                         <div className="row" style={{ gap: 8, minWidth: 0, flex: 1 }}>
                           <span className="muted" style={{ display: "inline-flex" }}>
@@ -325,20 +324,29 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                                   subtitle_action: "original",
                                   action: "ignore",
                                 });
-                              } else if (isDialogue) {
+                              } else if (isProfanity) {
                                 onQuickRuleChange(cat, {
                                   enabled: true,
                                   visual_target: "none",
                                   visual_method: "none",
                                   audio_action: "mute",
-                                  subtitle_action: cat === "profanity" ? "redact" : "original",
+                                  subtitle_action: "redact",
+                                  action: "mute_audio",
+                                });
+                              } else if (isNonVerbal) {
+                                onQuickRuleChange(cat, {
+                                  enabled: true,
+                                  visual_target: "none",
+                                  visual_method: "none",
+                                  audio_action: "mute",
+                                  subtitle_action: "original",
                                   action: "mute_audio",
                                 });
                               } else {
                                 onQuickRuleChange(cat, {
                                   enabled: true,
                                   visual_target:
-                                    cat === "kissing" || cat === "sexual_activity" || cat === "suggestive_scene"
+                                    cat === "kissing" || isSexualActivity || cat === "suggestive_scene"
                                       ? "entire_frame"
                                       : "entire_person",
                                   visual_method: "blur",
@@ -356,140 +364,146 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
 
                       {isOpen && (
                         <div className="rule-card-body">
-                          {meta?.description && (
-                            <p className="dim" style={{ margin: "0 0 10px", fontSize: 11.5 }}>
-                              {meta.description}
-                            </p>
-                          )}
-
                           <div className="rule-grid">
-                            <label className="field-label">
-                              <span>Target</span>
-                              <select
-                                value={vt}
-                                onChange={(e) => {
-                                  const nextTarget = e.target.value as VisualTarget;
-                                  const nextMethod =
-                                    nextTarget !== "none" && vm === "none" ? "blur" : nextTarget === "none" ? "none" : vm;
-                                  onQuickRuleChange(cat, {
-                                    enabled: true,
-                                    visual_target: nextTarget,
-                                    visual_method: nextMethod,
-                                  });
-                                }}
-                              >
-                                {VISUAL_TARGETS.map((t) => (
-                                  <option key={t} value={t}>
-                                    {VISUAL_TARGET_LABELS[t]}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
+                            {isVisual && (
+                              <>
+                                <label className="field-label">
+                                  <span>Target</span>
+                                  <select
+                                    value={vt}
+                                    onChange={(e) => {
+                                      const nextTarget = e.target.value as VisualTarget;
+                                      const nextMethod =
+                                        nextTarget !== "none" && vm === "none" ? "blur" : nextTarget === "none" ? "none" : vm;
+                                      onQuickRuleChange(cat, {
+                                        enabled: true,
+                                        visual_target: nextTarget,
+                                        visual_method: nextMethod,
+                                      });
+                                    }}
+                                  >
+                                    {VISUAL_TARGETS.map((t) => (
+                                      <option key={t} value={t}>
+                                        {VISUAL_TARGET_LABELS[t]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
 
-                            <label className="field-label">
-                              <span>Visual Method</span>
-                              <select
-                                value={vm}
-                                onChange={(e) => {
-                                  const nextMethod = e.target.value as VisualMethod;
-                                  const nextTarget =
-                                    nextMethod === "skip_interval"
-                                      ? "entire_frame"
-                                      : nextMethod !== "none" && vt === "none"
-                                        ? "entire_person"
-                                        : vt;
-                                  onQuickRuleChange(cat, {
-                                    enabled: nextMethod !== "none" || aa !== "original" || sa !== "original",
-                                    visual_target: nextTarget,
-                                    visual_method: nextMethod,
-                                  });
-                                }}
-                              >
-                                {VISUAL_METHODS.map((m) => (
-                                  <option key={m} value={m}>
-                                    {VISUAL_METHOD_LABELS[m]}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
+                                <label className="field-label">
+                                  <span>Method</span>
+                                  <select
+                                    value={vm}
+                                    onChange={(e) => {
+                                      const nextMethod = e.target.value as VisualMethod;
+                                      const nextTarget =
+                                        nextMethod === "skip_interval" || nextMethod === "blackout"
+                                          ? "entire_frame"
+                                          : nextMethod !== "none" && vt === "none"
+                                            ? "entire_person"
+                                            : vt;
+                                      onQuickRuleChange(cat, {
+                                        enabled: nextMethod !== "none" || aa !== "original",
+                                        visual_target: nextTarget,
+                                        visual_method: nextMethod,
+                                      });
+                                    }}
+                                  >
+                                    {VISUAL_METHODS.map((m) => (
+                                      <option key={m} value={m}>
+                                        {VISUAL_METHOD_LABELS[m]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              </>
+                            )}
 
-                            <label className="field-label">
-                              <span>Audio Action</span>
-                              <select
-                                value={aa}
-                                onChange={(e) => {
-                                  const nextAudio = e.target.value as AudioAction;
-                                  onQuickRuleChange(cat, {
-                                    enabled: vm !== "none" || nextAudio !== "original" || sa !== "original",
-                                    audio_action: nextAudio,
-                                  });
-                                }}
-                              >
-                                {AUDIO_ACTIONS.map((a) => (
-                                  <option key={a} value={a}>
-                                    {AUDIO_ACTION_LABELS[a]}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
+                            {(isProfanity || isNonVerbal || isSexualActivity) && (
+                              <label className="field-label">
+                                <span>Audio</span>
+                                <select
+                                  value={aa}
+                                  onChange={(e) => {
+                                    const nextAudio = e.target.value as AudioAction;
+                                    onQuickRuleChange(cat, {
+                                      enabled: vm !== "none" || nextAudio !== "original" || sa !== "original",
+                                      audio_action: nextAudio,
+                                    });
+                                  }}
+                                >
+                                  {AUDIO_ACTIONS.map((a) => (
+                                    <option key={a} value={a}>
+                                      {AUDIO_ACTION_LABELS[a]}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
 
-                            <label className="field-label">
-                              <span>Subtitles</span>
-                              <select
-                                value={sa}
-                                onChange={(e) => {
-                                  const nextSub = e.target.value as SubtitleAction;
-                                  onQuickRuleChange(cat, {
-                                    enabled: vm !== "none" || aa !== "original" || nextSub !== "original",
-                                    subtitle_action: nextSub,
-                                  });
-                                }}
-                              >
-                                {SUBTITLE_ACTIONS.map((s) => (
-                                  <option key={s} value={s}>
-                                    {SUBTITLE_ACTION_LABELS[s]}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
+                            {isProfanity && (
+                              <label className="field-label">
+                                <span>Subtitles</span>
+                                <select
+                                  value={sa}
+                                  onChange={(e) => {
+                                    const nextSub = e.target.value as SubtitleAction;
+                                    onQuickRuleChange(cat, {
+                                      enabled: aa !== "original" || nextSub !== "original",
+                                      subtitle_action: nextSub,
+                                    });
+                                  }}
+                                >
+                                  {SUBTITLE_ACTIONS.map((s) => (
+                                    <option key={s} value={s}>
+                                      {SUBTITLE_ACTION_LABELS[s]}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
                           </div>
 
                           <div className="rule-sliders">
-                            <label className="slider-row">
-                              <div className="row" style={{ justifyContent: "space-between" }}>
-                                <span>Spatial padding</span>
-                                <span className="mono">{Math.round((rule.region_margin_pct ?? 0.12) * 100)}%</span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={50}
-                                step={2}
-                                value={Math.round((rule.region_margin_pct ?? 0.12) * 100)}
-                                onChange={(e) =>
-                                  onQuickRuleChange(cat, {
-                                    region_margin_pct: Number(e.target.value) / 100,
-                                  })
-                                }
-                              />
-                            </label>
+                            {hasMargin && (
+                              <label className="slider-row">
+                                <div className="row" style={{ justifyContent: "space-between" }}>
+                                  <span>Spatial margin</span>
+                                  <span className="mono">{Math.round((rule.region_margin_pct ?? 0.12) * 100)}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={50}
+                                  step={2}
+                                  value={Math.round((rule.region_margin_pct ?? 0.12) * 100)}
+                                  onChange={(e) =>
+                                    onQuickRuleChange(cat, {
+                                      region_margin_pct: Number(e.target.value) / 100,
+                                    })
+                                  }
+                                />
+                              </label>
+                            )}
 
-                            <label className="slider-row">
-                              <div className="row" style={{ justifyContent: "space-between" }}>
-                                <span>{vm === "pixelate" ? "Pixel block size" : "Blur strength"}</span>
-                                <span className="mono">{rule.blur_strength ?? 25}</span>
-                              </div>
-                              <input
-                                type="range"
-                                min={6}
-                                max={70}
-                                step={2}
-                                value={rule.blur_strength ?? 25}
-                                onChange={(e) =>
-                                  onQuickRuleChange(cat, { blur_strength: Number(e.target.value) })
-                                }
-                              />
-                            </label>
+                            {hasStrength && (
+                              <label className="slider-row">
+                                <div className="row" style={{ justifyContent: "space-between" }}>
+                                  <span>{vm === "pixelate" ? "Pixel size" : "Blur intensity"}</span>
+                                  <span className="mono">{rule.blur_strength ?? 25}</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={6}
+                                  max={70}
+                                  step={2}
+                                  value={rule.blur_strength ?? 25}
+                                  onChange={(e) =>
+                                    onQuickRuleChange(cat, { blur_strength: Number(e.target.value) })
+                                  }
+                                />
+                              </label>
+                            )}
 
                             <label className="slider-row">
                               <div className="row" style={{ justifyContent: "space-between" }}>
@@ -508,22 +522,24 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                               />
                             </label>
 
-                            <label className="slider-row">
-                              <div className="row" style={{ justifyContent: "space-between" }}>
-                                <span>Min confidence</span>
-                                <span className="mono">{Math.round((rule.min_confidence ?? 0.4) * 100)}%</span>
-                              </div>
-                              <input
-                                type="range"
-                                min={15}
-                                max={95}
-                                step={5}
-                                value={Math.round((rule.min_confidence ?? 0.4) * 100)}
-                                onChange={(e) =>
-                                  onQuickRuleChange(cat, { min_confidence: Number(e.target.value) / 100 })
-                                }
-                              />
-                            </label>
+                            {!isNonVerbal && (
+                              <label className="slider-row">
+                                <div className="row" style={{ justifyContent: "space-between" }}>
+                                  <span>Min confidence</span>
+                                  <span className="mono">{Math.round((rule.min_confidence ?? 0.4) * 100)}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={15}
+                                  max={95}
+                                  step={5}
+                                  value={Math.round((rule.min_confidence ?? 0.4) * 100)}
+                                  onChange={(e) =>
+                                    onQuickRuleChange(cat, { min_confidence: Number(e.target.value) / 100 })
+                                  }
+                                />
+                              </label>
+                            )}
 
                             <label className="field-label" style={{ marginTop: 2 }}>
                               <span>If uncertain</span>
@@ -542,6 +558,43 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                                 ))}
                               </select>
                             </label>
+
+                            {isVisual && !isSexualActivity && (
+                              <div style={{ paddingTop: 4 }}>
+                                <button
+                                  type="button"
+                                  className="btn-ghost"
+                                  style={{ padding: "2px 0", fontSize: 11 }}
+                                  onClick={() =>
+                                    setAdvAudioCats((p) => ({ ...p, [cat]: !p[cat] }))
+                                  }
+                                >
+                                  <span className="row" style={{ gap: 4 }}>
+                                    {advAudioCats[cat] ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                                    <span>Advanced (Audio override)</span>
+                                  </span>
+                                </button>
+                                {advAudioCats[cat] && (
+                                  <div className="stack" style={{ gap: 6, marginTop: 6 }}>
+                                    <select
+                                      value={aa}
+                                      onChange={(e) =>
+                                        onQuickRuleChange(cat, { audio_action: e.target.value as AudioAction })
+                                      }
+                                    >
+                                      {AUDIO_ACTIONS.map((a) => (
+                                        <option key={a} value={a}>
+                                          {AUDIO_ACTION_LABELS[a]}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <span className="dim" style={{ fontSize: 10.5 }}>
+                                      Mutes/bleeps the entire visual event interval, not only inappropriate sounds.
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}
@@ -576,14 +629,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <span className="row" style={{ gap: 8 }}>
                     <span
-                      style={{
-                        width: 10,
-                        height: 10,
-                        borderRadius: 3,
-                        background:
-                          selectedEvent.review_status === "confirmed" ? "var(--lilac)" : "var(--amber)",
-                        display: "inline-block",
-                      }}
+                      className={selectedEvent.review_status === "confirmed" ? "dot-ready" : "dot-pending"}
                     />
                     <strong>{humanCategory(selectedEvent.category)}</strong>
                   </span>
@@ -637,7 +683,7 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                 </div>
 
                 <div className="row" style={{ justifyContent: "space-between", fontSize: 12 }}>
-                  <span className="muted">Review status</span>
+                  <span className="muted">Status</span>
                   <span className="mono" style={{ textTransform: "capitalize" }}>
                     {selectedEvent.review_status}
                   </span>
@@ -711,15 +757,14 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
                 >
                   <span className="row" style={{ gap: 4 }}>
                     {showTech ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    <span>Tracking & technical details</span>
+                    <span>Details</span>
                   </span>
                 </button>
 
                 {showTech && (
                   <div className="dim mono stack" style={{ fontSize: 11, gap: 3 }}>
                     <div>Source: {selectedEvent.source_model}</div>
-                    <div>Raw label: {selectedEvent.raw_label}</div>
-                    <div>Tracker: {String(selectedEvent.metadata?.tracker ?? "default")}</div>
+                    <div>Label: {selectedEvent.raw_label}</div>
                     <div>Tracked frames: {selectedEvent.tracked_regions.length}</div>
                     {selectedEvent.metadata?.observed_person_frames !== undefined && (
                       <div>
@@ -734,13 +779,10 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
               </div>
             ) : null}
 
-            {/* Pending batch actions & full clickable event queue */}
             {pendingIds.length > 0 && (
               <div className="stack" style={{ gap: 8 }}>
-                <div className="row" style={{ justifyContent: "space-between" }}>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    Pending review ({pendingIds.length})
-                  </span>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Pending review ({pendingIds.length})
                 </div>
                 <div className="row" style={{ gap: 8 }}>
                   <button
@@ -763,13 +805,12 @@ export const StudioInspector: React.FC<StudioInspectorProps> = ({
 
             {events.length === 0 ? (
               <div className="muted" style={{ fontSize: 12, padding: "18px 4px", textAlign: "center" }}>
-                No detected events on this clip yet. Click <strong>Analyze Clip</strong> below the
-                viewport to scan.
+                No detected events yet. Click <strong>Analyze Clip</strong> below the viewport.
               </div>
             ) : (
               <div className="stack" style={{ gap: 6 }}>
                 <div className="muted" style={{ fontSize: 11.5 }}>
-                  All detected events ({events.length})
+                  Detected events ({events.length})
                 </div>
                 {events.map((ev) => (
                   <button

@@ -13,7 +13,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { api } from "../api";
-import type { CoverageReport, EditManifest, EventRecord, MediaItem } from "../types";
+import type { CoverageReport, EditManifest, EventRecord, MediaItem, ViewingProtectionMode } from "../types";
 import { formatTimecode } from "../utils/format";
 
 export type UnscannedBehavior = "show" | "blur" | "cover";
@@ -33,13 +33,16 @@ interface CinemaViewportProps {
   coverage: CoverageReport | null;
   safePreview: boolean;
   unscannedBehavior?: UnscannedBehavior;
+  viewingProtectionMode?: ViewingProtectionMode;
   screeningFirstFrame?: boolean;
+  protectedBuffering?: boolean;
   firstFrameOps?: EditManifest["visual_ops"];
   subtitleCues?: SubtitleCue[];
   /** When provided, plays a pre-rendered, cached filtered MP4 (Strict Viewing Mode) where leaks are impossible. */
   strictStreamUrl?: string | null;
   onToggleSafePreview: (next: boolean) => void;
   onTimeUpdate: (t: number) => void;
+  onSeekRequest?: (t: number) => void;
   onJumpPrevEvent: () => void;
   onJumpNextEvent: () => void;
 }
@@ -54,12 +57,15 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
   coverage,
   safePreview,
   unscannedBehavior = "show",
+  viewingProtectionMode = "unfiltered",
   screeningFirstFrame = false,
+  protectedBuffering = false,
   firstFrameOps = [],
   subtitleCues = [],
   strictStreamUrl = null,
   onToggleSafePreview,
   onTimeUpdate,
+  onSeekRequest,
   onJumpPrevEvent,
   onJumpNextEvent,
 }) => {
@@ -243,10 +249,32 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
       return;
     }
     const muteForSafety =
-      isTransitioning || activeSkip !== null || (unscannedBehavior === "cover" && inUnanalyzed);
+      isTransitioning ||
+      activeSkip !== null ||
+      protectedBuffering ||
+      (viewingProtectionMode === "protected_playback" && inUnanalyzed) ||
+      (unscannedBehavior === "cover" && inUnanalyzed);
     el.volume = volume;
     el.muted = muted || activeAudioOp !== null || muteForSafety;
-  }, [volume, muted, activeAudioOp, isTransitioning, activeSkip, unscannedBehavior, inUnanalyzed, isStrictMode]);
+  }, [volume, muted, activeAudioOp, isTransitioning, activeSkip, protectedBuffering, viewingProtectionMode, unscannedBehavior, inUnanalyzed, isStrictMode]);
+
+  // Auto-pause in Protected Playback mode when approaching unverified footage; resume once ready
+  const pausedForProtectRef = useRef(false);
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || isStrictMode || viewingProtectionMode !== "protected_playback") {
+      pausedForProtectRef.current = false;
+      return;
+    }
+    const mustHold = protectedBuffering || inUnanalyzed;
+    if (mustHold && !el.paused) {
+      pausedForProtectRef.current = true;
+      el.pause();
+    } else if (!mustHold && pausedForProtectRef.current) {
+      pausedForProtectRef.current = false;
+      el.play().catch(() => {});
+    }
+  }, [protectedBuffering, inUnanalyzed, viewingProtectionMode, isStrictMode]);
 
   // Frame-accurate presentation-timestamp sync using requestVideoFrameCallback() when available
   // (eliminates timer drift & overlay lag in WebView2/Chromium), with 60 Hz rAF fallback.
@@ -331,6 +359,9 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
     const el = videoRef.current;
     if (!el) return;
     if (el.paused) {
+      if (viewingProtectionMode !== "unfiltered") {
+        onSeekRequest?.(currentTimeS);
+      }
       el.play().catch(() => {});
       setPlaying(true);
     } else {
@@ -387,11 +418,16 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         ) ?? null
       : null;
 
-  const firstFrameBlurring = !isStrictMode && screeningFirstFrame && currentTimeS <= 0.35;
+  const firstFrameBlurring = !isStrictMode && screeningFirstFrame;
+  const protectedHolding =
+    !isStrictMode &&
+    viewingProtectionMode === "protected_playback" &&
+    (protectedBuffering || inUnanalyzed);
   const unscannedBlur = !isStrictMode && inUnanalyzed && unscannedBehavior === "blur";
   const unscannedCover = !isStrictMode && inUnanalyzed && unscannedBehavior === "cover";
   const opaqueCurtainActive =
-    !isStrictMode && (isTransitioning || fullFrameBlackout || activeSkip !== null || unscannedCover);
+    !isStrictMode &&
+    (isTransitioning || fullFrameBlackout || activeSkip !== null || unscannedCover || protectedHolding);
 
   const activeOverlayBoxes = activeVisualOps
     .filter((op) => resolveOpTarget(op) !== "entire_frame" && resolveOpMethod(op) !== "none")
@@ -585,13 +621,15 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
                 fontSize: 12.5,
               }}
             >
-              {unscannedCover
-                ? "Unscanned interval covered (change in Settings)"
-                : activeSkip
-                  ? "Skipping filtered interval…"
-                  : isTransitioning
-                    ? "Seeking…"
-                    : "Filtered frame covered"}
+              {protectedHolding
+                ? "Protected playback — screening upcoming footage…"
+                : unscannedCover
+                  ? "Unscanned interval covered (change in Settings)"
+                  : activeSkip
+                    ? "Skipping filtered interval…"
+                    : isTransitioning
+                      ? "Seeking…"
+                      : "Filtered frame covered"}
             </div>
           )}
           {!isStrictMode &&
@@ -633,15 +671,15 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
         {(isStrictMode || inUnanalyzed || firstFrameBlurring) && (
           <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8 }}>
             {firstFrameBlurring && (
-              <div className="viewport-pill" title="Screening initial frame before revealing video">
+              <div className="viewport-pill" title="Screening current frame before revealing video">
                 <Shield size={12} />
-                <span>Screening first frame…</span>
+                <span>Screening frame…</span>
               </div>
             )}
             {isStrictMode && (
               <div
                 className="viewport-pill"
-                style={{ borderColor: "rgba(111, 190, 145, 0.45)", color: "var(--sage)" }}
+                style={{ borderColor: "var(--lilac-border)", color: "var(--lilac-bright)" }}
                 title="Masks, audio edits, and skips are baked into this cached stream"
               >
                 <Shield size={12} />
@@ -650,7 +688,7 @@ export const CinemaViewport: React.FC<CinemaViewportProps> = ({
             )}
             {inUnanalyzed && (
               <div
-                className="viewport-pill amber"
+                className="viewport-pill pending-pill"
                 title="This interval has not been analyzed yet. Click Analyze Clip to scan."
               >
                 <AlertTriangle size={12} />

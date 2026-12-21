@@ -32,6 +32,17 @@ export type VisualMethod =
 export type AudioAction = "original" | "mute" | "bleep";
 export type SubtitleAction = "original" | "redact" | "replace";
 
+export type ViewingProtectionMode = "unfiltered" | "screen_frame" | "protected_playback";
+
+export interface AppSettings {
+  use_cached_analysis: boolean;
+  viewing_protection_mode: ViewingProtectionMode;
+  pending_behavior: "blur" | "cover" | "show";
+  low_conf_behavior: "manual_review" | "blur" | "cover" | "ignore";
+  error_behavior: "cover" | "blur";
+  lookahead_window_s: number;
+}
+
 export type CapabilityStatus = "implemented" | "experimental" | "verification" | "planned";
 
 export type AnalysisMode = "fast" | "balanced" | "thorough" | "adaptive" | "high_frequency" | "every_frame" | "custom";
@@ -155,6 +166,7 @@ export interface PolicyRecord {
   name: string;
   rules: Record<string, PolicyRule>;
   updated_at: string;
+  is_builtin?: boolean;
 }
 
 export interface EditManifest {
@@ -238,9 +250,14 @@ export interface JobStatus {
   stage: string;
   processed_frames: number;
   total_frames_est: number;
+  analyzed_duration_s?: number;
+  total_duration_s?: number;
   progress_pct: number;
+  indeterminate?: boolean;
+  realtime_factor?: number | null;
   elapsed_s: number;
   eta_s: number | null;
+  cache_status?: "fresh" | "cached" | "partial" | "completed";
   cancelled: boolean;
   detail: string;
 }

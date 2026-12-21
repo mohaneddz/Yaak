@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { UnscannedBehavior } from "../components/CinemaViewport";
-import type { AnalysisMode, DetectorInfo, SystemDiagnostics } from "../types";
+import type { AnalysisMode, AppSettings, DetectorInfo, SystemDiagnostics, ViewingProtectionMode } from "../types";
 import { formatBytes } from "../utils/format";
 
 export interface AnalysisSettings {
@@ -45,23 +45,25 @@ const MODE_LABELS: Record<AnalysisMode, string> = {
 interface SettingsViewProps {
   detectors: DetectorInfo[];
   settings: AnalysisSettings;
+  appSettings: AppSettings;
   health: { version: string; local_only: boolean } | null;
   unscannedBehavior: UnscannedBehavior;
-  screenFirstFrame: boolean;
   onChangeUnscannedBehavior: (next: UnscannedBehavior) => void;
-  onChangeScreenFirstFrame: (next: boolean) => void;
+  onChangeAppSettings: (patch: Partial<AppSettings>) => void;
   onChangeSettings: (patch: Partial<AnalysisSettings>) => void;
+  onAnalysisCacheCleared?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   detectors,
   settings,
+  appSettings,
   health,
   unscannedBehavior,
-  screenFirstFrame,
   onChangeUnscannedBehavior,
-  onChangeScreenFirstFrame,
+  onChangeAppSettings,
   onChangeSettings,
+  onAnalysisCacheCleared,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [diag, setDiag] = useState<SystemDiagnostics | null>(null);
@@ -70,7 +72,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     thumbnails_bytes: number;
     subtitles_bytes: number;
     total_bytes: number;
+    analysis_runs_count?: number;
   } | null>(null);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [profLangs, setProfLangs] = useState<string[]>(["en", "fr", "ar", "darija"]);
   const [customTermsText, setCustomTermsText] = useState("");
   const [profSavedMsg, setProfSavedMsg] = useState<string | null>(null);
@@ -103,6 +107,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     await api.clearCache();
     const fresh = await api.cacheSummary();
     setCacheInfo(fresh);
+    setCacheNotice("Rendered cache cleared");
+    window.setTimeout(() => setCacheNotice(null), 2400);
+  };
+
+  const handleClearAnalysisCache = async () => {
+    const res = await api.clearAnalysisCache(undefined, true);
+    const fresh = await api.cacheSummary();
+    setCacheInfo(fresh);
+    setCacheNotice(`Cleared ${res.deleted_runs} analysis run(s); manual edits preserved`);
+    onAnalysisCacheCleared?.();
+    window.setTimeout(() => setCacheNotice(null), 3000);
   };
 
   const toggleDetector = (id: string, checked: boolean) => {
@@ -124,7 +139,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="status-dot-label">
-            <ShieldCheck size={15} color="#6fbe91" />
+            <ShieldCheck size={15} color="var(--lilac)" />
             <span>
               {health
                 ? `Loopback-only local backend (v${health.version})`
@@ -133,29 +148,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Unscanned footage behavior */}
-        <section className="surface-block stack" style={{ gap: 10 }}>
-          <div className="row" style={{ justifyContent: "space-between" }}>
+        {/* Viewing Protection & Progressive Analysis */}
+        <section className="surface-block stack" style={{ gap: 14 }}>
+          <div className="row" style={{ justifyContent: "space-between", gap: 12 }}>
             <div>
               <h2 className="serif" style={{ fontSize: 20, margin: 0 }}>
-                Unscanned Footage Behavior
+                Viewing Protection
               </h2>
               <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
-                Controls how clips appear before analysis completes. After scanning, only flagged intervals are filtered.
+                Choose how unscanned footage is handled when opening, seeking, or playing a clip.
               </p>
             </div>
-            <div className="segmented" role="group" aria-label="Unscanned footage behavior">
+            <div className="segmented" role="group" aria-label="Viewing protection mode">
               {(
                 [
-                  { id: "show", label: "Show Original" },
-                  { id: "blur", label: "Blur" },
-                  { id: "cover", label: "Cover" },
-                ] as const
+                  { id: "unfiltered", label: "Unfiltered preview" },
+                  { id: "screen_frame", label: "Screen current frame" },
+                  { id: "protected_playback", label: "Protected playback" },
+                ] as Array<{ id: ViewingProtectionMode; label: string }>
               ).map((opt) => (
                 <button
                   key={opt.id}
-                  className={unscannedBehavior === opt.id ? "active" : ""}
-                  onClick={() => onChangeUnscannedBehavior(opt.id)}
+                  className={appSettings.viewing_protection_mode === opt.id ? "active" : ""}
+                  onClick={() => onChangeAppSettings({ viewing_protection_mode: opt.id })}
                 >
                   {opt.label}
                 </button>
@@ -163,33 +178,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
+          <div className="dim" style={{ fontSize: 11.5 }}>
+            {appSettings.viewing_protection_mode === "unfiltered" &&
+              "Displays original unscanned footage immediately. Once analyzed, flagged intervals are filtered."}
+            {appSettings.viewing_protection_mode === "screen_frame" &&
+              "Screens the exact frame at the current timestamp on open, seek, and resume before revealing it. Note: single-frame checks do not replace continuous video and audio analysis."}
+            {appSettings.viewing_protection_mode === "protected_playback" &&
+              "Progressively analyzes upcoming footage ahead of the playhead and conceals video + mutes audio if playback approaches unverified intervals."}
+          </div>
+
           <div
             className="row"
             style={{
-              justifyContent: "space-between",
+              gap: 14,
+              flexWrap: "wrap",
               paddingTop: 10,
               borderTop: "1px solid var(--border-subtle)",
             }}
           >
-            <div>
-              <div style={{ fontWeight: 500, fontSize: 13 }}>
-                Always analyze first frame before loading
-              </div>
-              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                Briefly blurs only frame 0 while screening it (~80 ms). Unveils immediately if clean,
-                or applies your active viewing rule to frame 0 before showing it.
-              </div>
-            </div>
-            <label className="veil-switch" aria-label="Always analyze first frame before loading">
+            <label className="field-label" style={{ minWidth: 165 }}>
+              <span>Unscanned fallback</span>
+              <select
+                value={unscannedBehavior}
+                onChange={(e) => onChangeUnscannedBehavior(e.target.value as UnscannedBehavior)}
+              >
+                <option value="show">Show original</option>
+                <option value="blur">Blur frame</option>
+                <option value="cover">Cover opaque</option>
+              </select>
+            </label>
+
+            <label className="field-label" style={{ minWidth: 165 }}>
+              <span>While screening / pending</span>
+              <select
+                value={appSettings.pending_behavior}
+                onChange={(e) =>
+                  onChangeAppSettings({ pending_behavior: e.target.value as AppSettings["pending_behavior"] })
+                }
+              >
+                <option value="blur">Blur frame</option>
+                <option value="cover">Cover opaque</option>
+                <option value="show">Show original</option>
+              </select>
+            </label>
+
+            <label className="field-label" style={{ minWidth: 165 }}>
+              <span>On low confidence</span>
+              <select
+                value={appSettings.low_conf_behavior}
+                onChange={(e) =>
+                  onChangeAppSettings({ low_conf_behavior: e.target.value as AppSettings["low_conf_behavior"] })
+                }
+              >
+                <option value="manual_review">Flag for review</option>
+                <option value="blur">Blur conservatively</option>
+                <option value="cover">Cover opaque</option>
+                <option value="ignore">Allow</option>
+              </select>
+            </label>
+
+            <label className="field-label" style={{ minWidth: 165 }}>
+              <span>On screening error / timeout</span>
+              <select
+                value={appSettings.error_behavior}
+                onChange={(e) =>
+                  onChangeAppSettings({ error_behavior: e.target.value as AppSettings["error_behavior"] })
+                }
+              >
+                <option value="cover">Fail closed (Cover)</option>
+                <option value="blur">Blur frame</option>
+              </select>
+            </label>
+
+            <label className="field-label" style={{ minWidth: 150 }}>
+              <span>Lookahead window ({appSettings.lookahead_window_s}s)</span>
               <input
-                type="checkbox"
-                checked={screenFirstFrame}
-                onChange={(e) => onChangeScreenFirstFrame(e.target.checked)}
+                type="range"
+                min={15}
+                max={60}
+                step={5}
+                value={appSettings.lookahead_window_s}
+                onChange={(e) => onChangeAppSettings({ lookahead_window_s: Number(e.target.value) })}
               />
-              <span className="switch-track">
-                <span className="switch-thumb" />
-              </span>
-              <span>{screenFirstFrame ? "Enabled" : "Off"}</span>
             </label>
           </div>
         </section>
@@ -463,21 +533,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Cache Management */}
         {cacheInfo && (
-          <section className="surface-block row" style={{ justifyContent: "space-between" }}>
-            <div>
-              <h2 className="serif" style={{ fontSize: 20, margin: "0 0 4px" }}>
-                Local Cache Storage
-              </h2>
-              <div className="muted mono" style={{ fontSize: 12 }}>
-                Strict filtered cache: {formatBytes(cacheInfo.filtered_cache_bytes)} • Subtitles:{" "}
-                {formatBytes(cacheInfo.subtitles_bytes)} • Total: {formatBytes(cacheInfo.total_bytes)}
+          <section className="surface-block stack" style={{ gap: 10 }}>
+            <div className="row" style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <h2 className="serif" style={{ fontSize: 20, margin: "0 0 4px" }}>
+                  Local Cache Storage
+                </h2>
+                <div className="muted mono" style={{ fontSize: 12 }}>
+                  Analysis runs: {cacheInfo.analysis_runs_count ?? 0} • Strict renders:{" "}
+                  {formatBytes(cacheInfo.filtered_cache_bytes)} • Subtitles:{" "}
+                  {formatBytes(cacheInfo.subtitles_bytes)} • Total: {formatBytes(cacheInfo.total_bytes)}
+                </div>
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <button onClick={handleClearAnalysisCache} title="Clear cached analysis runs while keeping manual event edits">
+                  <span className="row" style={{ gap: 6 }}>
+                    <Trash2 size={13} /> Clear Analysis Cache
+                  </span>
+                </button>
+                <button className="btn-danger" onClick={handleClearCache}>
+                  <span className="row" style={{ gap: 6 }}>
+                    <Trash2 size={13} /> Clear Rendered Cache
+                  </span>
+                </button>
               </div>
             </div>
-            <button className="btn-danger" onClick={handleClearCache}>
-              <span className="row" style={{ gap: 6 }}>
-                <Trash2 size={13} /> Clear Filtered Cache
-              </span>
-            </button>
+            {cacheNotice && <div className="status-pill-subtle" style={{ alignSelf: "flex-start" }}>{cacheNotice}</div>}
           </section>
         )}
 
@@ -499,7 +580,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }}
                 >
                   <span className="status-dot-label">
-                    <span className={c.ok ? "dot-sage" : "dot-amber"} />
+                    <span className={c.ok ? "dot-ready" : "dot-pending"} />
                     <strong className="mono">{c.name}</strong>
                   </span>
                   <span className="mono muted" style={{ fontSize: 11.5 }}>

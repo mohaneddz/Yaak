@@ -20,6 +20,7 @@ import { StudioInspector } from "./components/StudioInspector";
 import { VeilEmblem } from "./components/VeilEmblem";
 import { WindowControls } from "./components/WindowControls";
 import type {
+  AppSettings,
   CoverageReport,
   DetectorInfo,
   EditManifest,
@@ -100,23 +101,27 @@ export default function App() {
       // ignore
     }
   };
-  const [screenFirstFrame, setScreenFirstFrame] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("veil_screen_first_frame") === "true";
-    } catch {
-      return false;
-    }
+  const [appSettings, setAppSettings] = useState<AppSettings>({
+    use_cached_analysis: true,
+    viewing_protection_mode: "unfiltered",
+    pending_behavior: "blur",
+    low_conf_behavior: "manual_review",
+    error_behavior: "cover",
+    lookahead_window_s: 25,
   });
-  const handleChangeScreenFirstFrame = (next: boolean) => {
-    setScreenFirstFrame(next);
+  const handleChangeAppSettings = async (patch: Partial<AppSettings>) => {
+    setAppSettings((prev) => ({ ...prev, ...patch }));
     try {
-      localStorage.setItem("veil_screen_first_frame", next ? "true" : "false");
+      const saved = await api.saveAppSettings(patch);
+      setAppSettings(saved);
     } catch {
-      // ignore
+      // keep optimistic local state
     }
   };
   const [screeningFirstFrame, setScreeningFirstFrame] = useState(false);
+  const [protectedBuffering, setProtectedBuffering] = useState(false);
   const [firstFrameOps, setFirstFrameOps] = useState<EditManifest["visual_ops"]>([]);
+  const [profileDirty, setProfileDirty] = useState(false);
   const [safePreview, setSafePreview] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
@@ -171,8 +176,96 @@ export default function App() {
   const activePolicy = policies.find((p) => p.id === activePolicyId) ?? policies[0] ?? null;
   const activeCoverage = activeMedia ? coverageMap[activeMedia.id] ?? null : null;
 
+  const triggerProtectionAt = useCallback(
+    async (
+      item: MediaItem,
+      targetTimeS: number,
+      policyId: string,
+      mode = appSettings.viewing_protection_mode,
+      windowS = appSettings.lookahead_window_s,
+    ) => {
+      if (mode === "unfiltered") return;
+      const cov = coverageMap[item.id];
+      const alreadyCovered =
+        cov?.fully_analyzed ||
+        cov?.analyzed_intervals.some((iv) => targetTimeS >= iv.start_s && targetTimeS <= iv.end_s);
+      if (alreadyCovered) {
+        setScreeningFirstFrame(false);
+        setProtectedBuffering(false);
+        return;
+      }
+
+      if (mode === "screen_frame") {
+        setScreeningFirstFrame(true);
+        try {
+          const res = await api.screenFrame(item.id, targetTimeS, policyId);
+          setFirstFrameOps(res.visual_ops ?? []);
+        } catch {
+          setFirstFrameOps([]);
+        } finally {
+          setScreeningFirstFrame(false);
+        }
+      } else if (mode === "protected_playback") {
+        setProtectedBuffering(true);
+        try {
+          const res = await api.startLookahead(item.id, {
+            position_s: targetTimeS,
+            window_s: windowS,
+            continue_background: true,
+            sample_fps: analysisSettings.sampleFps || 2.0,
+          });
+          setCoverageMap((prev) => ({ ...prev, [item.id]: res.coverage }));
+          if (res.safe_to_play) {
+            setProtectedBuffering(false);
+          }
+        } catch {
+          // stay fail-closed until lookahead succeeds
+        }
+      }
+    },
+    [appSettings.viewing_protection_mode, appSettings.lookahead_window_s, coverageMap, analysisSettings.sampleFps],
+  );
+
+  // Poll progressive lookahead status while Protected Playback is buffering or analyzing ahead
+  useEffect(() => {
+    if (!activeMedia || appSettings.viewing_protection_mode !== "protected_playback") {
+      setProtectedBuffering(false);
+      return;
+    }
+    const cov = coverageMap[activeMedia.id];
+    if (cov?.fully_analyzed) {
+      setProtectedBuffering(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.getLookaheadStatus(activeMedia.id, currentTimeS, 4.0);
+        if (cancelled) return;
+        setCoverageMap((prev) => ({ ...prev, [activeMedia.id]: st.coverage }));
+        setProtectedBuffering(!st.safe_to_play);
+        if (st.safe_to_play) {
+          const [evs, man] = await Promise.all([
+            api.listEvents(activeMedia.id),
+            api.getManifest(activeMedia.id, activePolicyId),
+          ]);
+          if (!cancelled) {
+            setEvents(evs);
+            setManifest(man);
+          }
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 800);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeMedia, appSettings.viewing_protection_mode, currentTimeS, activePolicyId, coverageMap]);
+
   const loadMediaContext = useCallback(
-    async (item: MediaItem, policyId: string, shouldScreenFirstFrame = false) => {
+    async (item: MediaItem, policyId: string, protectionMode = appSettings.viewing_protection_mode) => {
       setActiveMedia(item);
       setCurrentTimeS(0);
       setSelectedEventId(null);
@@ -180,9 +273,8 @@ export default function App() {
       setWaveformPeaks([]);
       setSubtitleCues([]);
       setFirstFrameOps([]);
-      if (shouldScreenFirstFrame) {
-        setScreeningFirstFrame(true);
-      }
+      if (protectionMode === "screen_frame") setScreeningFirstFrame(true);
+      if (protectionMode === "protected_playback") setProtectedBuffering(true);
       const [evs, man, cov, wf, subs] = await Promise.all([
         api.listEvents(item.id),
         api.getManifest(item.id, policyId),
@@ -196,25 +288,33 @@ export default function App() {
       setWaveformPeaks(wf.peaks);
       setSubtitleCues(subs.cues);
 
-      if (shouldScreenFirstFrame) {
+      if (protectionMode !== "unfiltered") {
         if (cov.fully_analyzed) {
           setScreeningFirstFrame(false);
-        } else {
+          setProtectedBuffering(false);
+        } else if (protectionMode === "screen_frame") {
           api
-            .screenFirstFrame(item.id, policyId)
+            .screenFrame(item.id, 0.0, policyId)
+            .then((res) => setFirstFrameOps(res.visual_ops ?? []))
+            .catch(() => setFirstFrameOps([]))
+            .finally(() => setScreeningFirstFrame(false));
+        } else if (protectionMode === "protected_playback") {
+          api
+            .startLookahead(item.id, {
+              position_s: 0.0,
+              window_s: appSettings.lookahead_window_s,
+              continue_background: true,
+              sample_fps: analysisSettings.sampleFps || 2.0,
+            })
             .then((res) => {
-              setFirstFrameOps(res.visual_ops ?? []);
+              setCoverageMap((prev) => ({ ...prev, [item.id]: res.coverage }));
+              setProtectedBuffering(!res.safe_to_play);
             })
-            .catch(() => {
-              setFirstFrameOps([]);
-            })
-            .finally(() => {
-              setScreeningFirstFrame(false);
-            });
+            .catch(() => {});
         }
       }
     },
-    [],
+    [appSettings.viewing_protection_mode, appSettings.lookahead_window_s, analysisSettings.sampleFps],
   );
 
   // Initial bootstrap with automatic retry while local backend warms up
@@ -225,11 +325,12 @@ export default function App() {
       for (let attempt = 0; attempt < 25; attempt++) {
         if (cancelled) return;
         try {
-          const [h, d, m, p] = await Promise.all([
+          const [h, d, m, p, appCfg] = await Promise.all([
             api.health(),
             api.listDetectors(),
             api.listMedia(),
             api.listPolicies(),
+            api.getAppSettings().catch(() => null),
           ]);
           if (cancelled) return;
           setError(null);
@@ -237,6 +338,7 @@ export default function App() {
           setDetectors(d.detectors);
           setMediaList(m);
           setPolicies(p);
+          if (appCfg) setAppSettings(appCfg);
           const defPolicyId = p[0]?.id ?? "default";
           setActivePolicyId(defPolicyId);
 
@@ -356,7 +458,7 @@ export default function App() {
     try {
       const item = await api.ingestMedia(filePathInput.trim(), subtitlePathInput.trim());
       setMediaList((prev) => [item, ...prev.filter((m) => m.id !== item.id)]);
-      await loadMediaContext(item, activePolicyId, screenFirstFrame);
+      await loadMediaContext(item, activePolicyId, appSettings.viewing_protection_mode);
       setFilePathInput("");
       setSubtitlePathInput("");
       setOpenMediaModal(false);
@@ -384,7 +486,8 @@ export default function App() {
         pad_s: analysisSettings.padS,
         region_margin_pct: analysisSettings.regionMarginPct,
         respect_scene_boundaries: analysisSettings.respectSceneBoundaries,
-        force_rerun: analysisSettings.forceRerun,
+        force_rerun: !appSettings.use_cached_analysis || analysisSettings.forceRerun,
+        use_cache: appSettings.use_cached_analysis,
         job_id: jid,
       });
       setEvents(res.events);
@@ -438,6 +541,7 @@ export default function App() {
 
   const handleProfileRuleChange = (category: string, patch: Partial<PolicyRule>) => {
     if (!activePolicy) return;
+    setProfileDirty(true);
     setPolicies((prev) =>
       prev.map((p) =>
         p.id === activePolicy.id
@@ -454,6 +558,7 @@ export default function App() {
     try {
       const saved = await api.savePolicy(activePolicy.id, activePolicy.name, activePolicy.rules);
       setPolicies((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+      setProfileDirty(false);
       if (activeMedia) await refreshManifest(activeMedia.id, saved.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save profile");
@@ -463,14 +568,13 @@ export default function App() {
   };
 
   const handleCreateProfile = async (name: string) => {
-    if (!activePolicy) return;
     setError(null);
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || `profile_${Date.now()}`;
     setBusy("Creating profile…");
     try {
-      const created = await api.savePolicy(id, name, activePolicy.rules);
+      const created = await api.createPolicy(name, activePolicy?.id ?? "default");
       setPolicies((prev) => [...prev.filter((p) => p.id !== created.id), created]);
       setActivePolicyId(created.id);
+      setProfileDirty(false);
       if (activeMedia) await refreshManifest(activeMedia.id, created.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create profile");
@@ -479,8 +583,71 @@ export default function App() {
     }
   };
 
+  const handleDuplicateProfile = async (policyId: string) => {
+    setError(null);
+    setBusy("Duplicating profile…");
+    try {
+      const dup = await api.duplicatePolicy(policyId);
+      setPolicies((prev) => [...prev, dup]);
+      setActivePolicyId(dup.id);
+      setProfileDirty(false);
+      if (activeMedia) await refreshManifest(activeMedia.id, dup.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to duplicate profile");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRenameProfile = async (policyId: string, newName: string) => {
+    setError(null);
+    setBusy("Renaming profile…");
+    try {
+      const renamed = await api.renamePolicy(policyId, newName);
+      setPolicies((prev) => prev.map((p) => (p.id === renamed.id ? renamed : p)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to rename profile");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDeleteProfile = async (policyId: string) => {
+    setError(null);
+    setBusy("Deleting profile…");
+    try {
+      await api.deletePolicy(policyId);
+      const remaining = policies.filter((p) => p.id !== policyId);
+      setPolicies(remaining);
+      const fallbackId = remaining[0]?.id ?? "default";
+      setActivePolicyId(fallbackId);
+      setProfileDirty(false);
+      if (activeMedia) await refreshManifest(activeMedia.id, fallbackId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete profile");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleResetProfile = async (policyId: string) => {
+    setError(null);
+    setBusy("Resetting preset…");
+    try {
+      const reset = await api.resetPolicy(policyId);
+      setPolicies((prev) => prev.map((p) => (p.id === reset.id ? reset : p)));
+      setProfileDirty(false);
+      if (activeMedia) await refreshManifest(activeMedia.id, reset.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reset preset");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleSelectPolicy = async (policyId: string) => {
     setActivePolicyId(policyId);
+    setProfileDirty(false);
     if (activeMedia) await refreshManifest(activeMedia.id, policyId);
   };
 
@@ -807,33 +974,34 @@ export default function App() {
         {busy && (
           <div className="banner-busy">
             <div className="row" style={{ gap: 12, flex: 1 }}>
-              <span>{jobProgress?.stage || busy}</span>
-              {jobProgress && jobProgress.total_frames_est > 0 && (
+              <span style={{ fontWeight: 500 }}>{jobProgress?.stage || busy}</span>
+              {jobProgress && (
                 <>
-                  <div
-                    style={{
-                      width: 140,
-                      height: 6,
-                      borderRadius: 999,
-                      background: "var(--bg-ink)",
-                      border: "1px solid var(--border-subtle)",
-                      overflow: "hidden",
-                    }}
-                  >
+                  <div className="progress-track">
                     <div
-                      style={{
-                        width: `${jobProgress.progress_pct}%`,
-                        height: "100%",
-                        background: "var(--lilac)",
-                        transition: "width 0.3s ease",
-                      }}
+                      className={`progress-fill ${jobProgress.indeterminate ? "indeterminate" : ""}`}
+                      style={
+                        jobProgress.indeterminate ? undefined : { width: `${jobProgress.progress_pct}%` }
+                      }
                     />
                   </div>
                   <span className="mono muted" style={{ fontSize: 11.5 }}>
-                    {jobProgress.progress_pct.toFixed(0)}% ({jobProgress.processed_frames}/
-                    {jobProgress.total_frames_est}
-                    {jobProgress.eta_s !== null ? ` • ETA ${jobProgress.eta_s}s` : ""})
+                    {!jobProgress.indeterminate && `${jobProgress.progress_pct.toFixed(0)}%`}
+                    {jobProgress.total_duration_s && jobProgress.total_duration_s > 0
+                      ? ` • ${(jobProgress.analyzed_duration_s ?? 0).toFixed(1)}s / ${jobProgress.total_duration_s.toFixed(1)}s`
+                      : ""}
+                    {jobProgress.processed_frames > 0
+                      ? ` • ${jobProgress.processed_frames}${jobProgress.total_frames_est > 0 ? `/${jobProgress.total_frames_est}` : ""} f`
+                      : ""}
+                    {jobProgress.realtime_factor ? ` • ${jobProgress.realtime_factor}× RT` : ""}
+                    {` • ${jobProgress.elapsed_s.toFixed(1)}s`}
+                    {jobProgress.eta_s !== null ? ` • ETA ${jobProgress.eta_s.toFixed(0)}s` : ""}
                   </span>
+                  {jobProgress.cache_status && (
+                    <span className="preset-lock-pill" style={{ textTransform: "capitalize" }}>
+                      {jobProgress.cache_status}
+                    </span>
+                  )}
                 </>
               )}
             </div>
@@ -855,12 +1023,15 @@ export default function App() {
             busy={!!busy}
             onOpenMediaModal={() => setOpenMediaModal(true)}
             onSelectForStudio={async (item) => {
-              await loadMediaContext(item, activePolicyId, screenFirstFrame);
+              await loadMediaContext(item, activePolicyId, appSettings.viewing_protection_mode);
               setView("studio");
             }}
             onSelectForWatch={async (item, resumeAt) => {
-              await loadMediaContext(item, activePolicyId, screenFirstFrame);
-              if (resumeAt && resumeAt > 0) setCurrentTimeS(resumeAt);
+              await loadMediaContext(item, activePolicyId, appSettings.viewing_protection_mode);
+              if (resumeAt && resumeAt > 0) {
+                setCurrentTimeS(resumeAt);
+                void triggerProtectionAt(item, resumeAt, activePolicyId);
+              }
               setView("watch");
             }}
             onBatchAnalyzeUnscanned={handleBatchAnalyzeUnscanned}
@@ -883,12 +1054,17 @@ export default function App() {
             activePolicyId={activePolicyId}
             safePreview={safePreview}
             unscannedBehavior={unscannedBehavior}
+            viewingProtectionMode={appSettings.viewing_protection_mode}
             screeningFirstFrame={screeningFirstFrame}
+            protectedBuffering={protectedBuffering}
             firstFrameOps={firstFrameOps}
             subtitleCues={subtitleCues}
             onSelectPolicy={handleSelectPolicy}
             onToggleSafePreview={setSafePreview}
             onTimeUpdate={handleTimeUpdate}
+            onSeekRequest={(t) => {
+              if (activeMedia) void triggerProtectionAt(activeMedia, t, activePolicyId);
+            }}
             onJumpPrevEvent={() => jumpToAdjacentEvent(-1)}
             onJumpNextEvent={() => jumpToAdjacentEvent(1)}
             onOpenMediaModal={() => setOpenMediaModal(true)}
@@ -908,15 +1084,21 @@ export default function App() {
                     coverage={activeCoverage}
                     safePreview={safePreview}
                     unscannedBehavior={unscannedBehavior}
+                    viewingProtectionMode={appSettings.viewing_protection_mode}
                     screeningFirstFrame={screeningFirstFrame}
+                    protectedBuffering={protectedBuffering}
                     firstFrameOps={firstFrameOps}
                     subtitleCues={subtitleCues}
                     onToggleSafePreview={setSafePreview}
                     onTimeUpdate={setCurrentTimeS}
+                    onSeekRequest={(t) => {
+                      if (activeMedia) void triggerProtectionAt(activeMedia, t, activePolicyId);
+                    }}
                     onJumpPrevEvent={() => jumpToAdjacentEvent(-1)}
                     onJumpNextEvent={() => jumpToAdjacentEvent(1)}
                   />
                   <MultitrackTimeline
+                    mediaId={activeMedia.id}
                     durationS={activeMedia.duration_s}
                     currentTimeS={currentTimeS}
                     hasAudio={activeMedia.has_audio}
@@ -926,9 +1108,13 @@ export default function App() {
                     manifest={manifest}
                     coverage={activeCoverage}
                     selectedEventId={selectedEventId}
+                    useCachedAnalysis={appSettings.use_cached_analysis}
+                    viewingProtectionMode={appSettings.viewing_protection_mode}
                     busy={!!busy}
+                    onToggleUseCache={(next) => void handleChangeAppSettings({ use_cached_analysis: next })}
                     onSeek={(t) => {
                       setCurrentTimeS(t);
+                      void triggerProtectionAt(activeMedia, t, activePolicyId);
                     }}
                     onSelectEvent={(ev) => {
                       setSelectedEventId(ev.id);
@@ -987,11 +1173,16 @@ export default function App() {
           <ProfilesView
             policies={policies}
             activePolicy={activePolicy}
+            hasUnsavedChanges={profileDirty}
             saving={!!busy}
             onSelectPolicy={handleSelectPolicy}
             onChangeRule={handleProfileRuleChange}
             onSavePolicy={handleSaveProfile}
             onCreateProfile={handleCreateProfile}
+            onDuplicateProfile={handleDuplicateProfile}
+            onRenameProfile={handleRenameProfile}
+            onDeleteProfile={handleDeleteProfile}
+            onResetProfile={handleResetProfile}
           />
         )}
 
@@ -999,14 +1190,19 @@ export default function App() {
           <SettingsView
             detectors={detectors}
             settings={analysisSettings}
+            appSettings={appSettings}
             health={health}
             unscannedBehavior={unscannedBehavior}
-            screenFirstFrame={screenFirstFrame}
             onChangeUnscannedBehavior={handleChangeUnscannedBehavior}
-            onChangeScreenFirstFrame={handleChangeScreenFirstFrame}
+            onChangeAppSettings={(patch) => void handleChangeAppSettings(patch)}
             onChangeSettings={(patch) =>
               setAnalysisSettings((prev) => ({ ...prev, ...patch }))
             }
+            onAnalysisCacheCleared={() => {
+              if (activeMedia) {
+                void loadMediaContext(activeMedia, activePolicyId, "unfiltered");
+              }
+            }}
           />
         )}
       </div>
@@ -1124,8 +1320,8 @@ export default function App() {
                   {manifest.source_duration_s.toFixed(2)}s)
                 </div>
                 {manifest.unanalyzed_intervals.length > 0 && (
-                  <div style={{ color: "#e9b574", marginTop: 4 }}>
-                    Warning: {manifest.unanalyzed_intervals.length} unanalyzed interval(s) remain
+                  <div style={{ color: "var(--lilac-bright)", marginTop: 4 }}>
+                    Note: {manifest.unanalyzed_intervals.length} unanalyzed interval(s) remain
                     unverified.
                   </div>
                 )}
@@ -1138,10 +1334,10 @@ export default function App() {
                 style={{
                   gap: 4,
                   fontSize: 11.5,
-                  borderColor: "rgba(111, 190, 145, 0.45)",
+                  borderColor: "var(--lilac-border)",
                 }}
               >
-                <strong style={{ color: "var(--sage)" }}>
+                <strong style={{ color: "var(--lilac-bright)" }}>
                   Export Complete ({exportResult.render_mode})
                 </strong>
                 <div>Video: {exportResult.output_video_path}</div>

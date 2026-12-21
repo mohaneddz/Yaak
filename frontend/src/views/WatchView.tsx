@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import { CinemaViewport, type SubtitleCue, type UnscannedBehavior } from "../components/CinemaViewport";
-import type { CoverageReport, EditManifest, EventRecord, MediaItem, PolicyRecord } from "../types";
+import type { CoverageReport, EditManifest, EventRecord, MediaItem, PolicyRecord, ViewingProtectionMode } from "../types";
 
 interface WatchViewProps {
   media: MediaItem | null;
@@ -14,12 +14,15 @@ interface WatchViewProps {
   activePolicyId: string;
   safePreview: boolean;
   unscannedBehavior: UnscannedBehavior;
+  viewingProtectionMode: ViewingProtectionMode;
   screeningFirstFrame?: boolean;
+  protectedBuffering?: boolean;
   firstFrameOps?: EditManifest["visual_ops"];
   subtitleCues: SubtitleCue[];
   onSelectPolicy: (policyId: string) => void;
   onToggleSafePreview: (next: boolean) => void;
   onTimeUpdate: (t: number) => void;
+  onSeekRequest?: (t: number) => void;
   onJumpPrevEvent: () => void;
   onJumpNextEvent: () => void;
   onOpenMediaModal: () => void;
@@ -35,12 +38,15 @@ export const WatchView: React.FC<WatchViewProps> = ({
   activePolicyId,
   safePreview,
   unscannedBehavior,
+  viewingProtectionMode,
   screeningFirstFrame = false,
+  protectedBuffering = false,
   firstFrameOps = [],
   subtitleCues,
   onSelectPolicy,
   onToggleSafePreview,
   onTimeUpdate,
+  onSeekRequest,
   onJumpPrevEvent,
   onJumpNextEvent,
   onOpenMediaModal,
@@ -205,12 +211,15 @@ export const WatchView: React.FC<WatchViewProps> = ({
             coverage={coverage}
             safePreview={safePreview}
             unscannedBehavior={unscannedBehavior}
+            viewingProtectionMode={viewingProtectionMode}
             screeningFirstFrame={screeningFirstFrame}
+            protectedBuffering={protectedBuffering}
             firstFrameOps={firstFrameOps}
             subtitleCues={subtitleCues}
             strictStreamUrl={strictStreamUrl}
             onToggleSafePreview={onToggleSafePreview}
             onTimeUpdate={onTimeUpdate}
+            onSeekRequest={onSeekRequest}
             onJumpPrevEvent={onJumpPrevEvent}
             onJumpNextEvent={onJumpNextEvent}
           />
@@ -250,7 +259,7 @@ export const WatchView: React.FC<WatchViewProps> = ({
                     bottom: 2,
                     left: `${(ev.start_s / Math.max(0.1, media.duration_s)) * 100}%`,
                     width: `${Math.max(0.8, ((ev.end_s - ev.start_s) / Math.max(0.1, media.duration_s)) * 100)}%`,
-                    background: ev.uncertain ? "var(--amber)" : "var(--lilac)",
+                    background: ev.uncertain ? "var(--state-pending)" : "var(--lilac)",
                     opacity: ev.review_status === "rejected" ? 0.2 : 0.8,
                     borderRadius: 3,
                   }}
