@@ -51,3 +51,4 @@
 - [x] **v0.10.0:** Unified canonical mask composition across manifest, FFmpeg renderer, and live WebView player + speed-compensated `1×–4×` playback sync + borderless watching
 - [x] **v0.10.1:** Selective pose-conditioned body-relative propagation for lateral, rear, and cropped viewpoints (`100%` lateral/cropped recall with Sexual Activity & Suggestive disabled)
 - [x] **v1.0.0 (Yaak):** Standalone Windows NSIS installer (`Yaak_1.0.0_x64-setup.exe`), bundled backend resources, 10-item one-by-one remote dependency self-installer (`deps.rs` + `DependencyManager.tsx`), clean-room verification, and GitHub Release
+- [x] **v1.1.0 (Yaak):** SVG film-grain texture & custom geometric SVG empty-state art, batched CUDA FP16 person tracking + idle VRAM release, Gaussian-feathered blur/pixelate masks, 403-term expanded Darija/multilingual profanity dictionary, and in-app allowlist + dictionary inspector

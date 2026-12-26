@@ -1,6 +1,6 @@
 [package]
 name = "yaak"
-version = "1.0.0"
+version = "1.1.0"
 description = "Yaak — Local-first configurable AI media filtering studio"
 authors = ["Mohaned"]
 edition = "2021"
