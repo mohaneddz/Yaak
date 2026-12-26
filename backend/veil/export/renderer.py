@@ -108,6 +108,28 @@ def _pixelate_roi(roi: np.ndarray, strength: int) -> np.ndarray:
     return cv2.resize(small, (rw, rh), interpolation=cv2.INTER_NEAREST)
 
 
+def _blend_feathered_roi(orig_roi: np.ndarray, filtered_roi: np.ndarray) -> np.ndarray:
+    """
+    Blend a blurred/pixelated ROI onto the frame with a soft feathered rounded-ellipse
+    alpha mask: the inner ~82% stays 100% censored while the outer ~9% border feathers
+    smoothly into surrounding pixels (eliminating harsh rectangular box seams).
+    """
+    rh, rw = orig_roi.shape[:2]
+    if rh < 16 or rw < 16:
+        return filtered_roi
+    mask = np.zeros((rh, rw), dtype=np.float32)
+    pad_x = max(2, int(round(rw * 0.08)))
+    pad_y = max(2, int(round(rh * 0.08)))
+    cv2.rectangle(mask, (pad_x, pad_y), (max(pad_x + 1, rw - pad_x - 1), max(pad_y + 1, rh - pad_y - 1)), 1.0, -1)
+    k = max(5, (min(pad_x, pad_y) * 2 + 1) | 1)
+    k = min(k, (min(rh, rw) // 2) | 1)
+    if k >= 3:
+        mask = cv2.GaussianBlur(mask, (k, k), 0)
+    alpha = mask[:, :, np.newaxis]
+    blended = filtered_roi.astype(np.float32) * alpha + orig_roi.astype(np.float32) * (1.0 - alpha)
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
 _RENDER_METHOD_STRENGTH: dict[VisualMethod, int] = {
     VisualMethod.NONE: 0,
     VisualMethod.BLUR: 1,
@@ -193,14 +215,16 @@ def apply_visual_ops_to_frame(
         elif method == VisualMethod.PIXELATE:
             roi = frame[y1:y2, x1:x2]
             if roi.size > 0:
-                frame[y1:y2, x1:x2] = _pixelate_roi(roi, op.blur_strength)
+                pix = _pixelate_roi(roi, op.blur_strength)
+                frame[y1:y2, x1:x2] = _blend_feathered_roi(roi, pix)
         elif method == VisualMethod.BLUR:
             roi = frame[y1:y2, x1:x2]
             if roi.size > 0:
                 k = max(15, (op.blur_strength * 2) | 1)
                 k = min(k, (min(roi.shape[0], roi.shape[1]) | 1))
                 if k >= 3:
-                    frame[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (k, k), 0)
+                    blurred = cv2.GaussianBlur(roi, (k, k), 0)
+                    frame[y1:y2, x1:x2] = _blend_feathered_roi(roi, blurred)
     return frame
 
 

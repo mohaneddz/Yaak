@@ -749,17 +749,24 @@ class Database:
                 "SELECT value_json FROM app_settings WHERE key = 'profanity_settings'"
             ).fetchone()
             if not row:
-                return {"languages": ["en", "fr", "ar"], "custom_terms": []}
+                return {"languages": ["en", "fr", "ar", "darija"], "custom_terms": [], "allowed_terms": []}
             data = json.loads(row["value_json"] or "{}")
             return {
-                "languages": data.get("languages") or ["en", "fr", "ar"],
+                "languages": data.get("languages") or ["en", "fr", "ar", "darija"],
                 "custom_terms": data.get("custom_terms") or [],
+                "allowed_terms": data.get("allowed_terms") or [],
             }
 
-    def save_profanity_settings(self, languages: list[str], custom_terms: list[str]) -> dict:
+    def save_profanity_settings(
+        self,
+        languages: list[str],
+        custom_terms: list[str],
+        allowed_terms: list[str] | None = None,
+    ) -> dict:
         payload = {
             "languages": [l.strip().lower() for l in languages if l.strip()],
             "custom_terms": [t.strip() for t in custom_terms if t.strip()],
+            "allowed_terms": [t.strip() for t in (allowed_terms or []) if t.strip()],
         }
         with self.connect() as conn:
             conn.execute(

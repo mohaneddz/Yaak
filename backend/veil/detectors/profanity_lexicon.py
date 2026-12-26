@@ -273,16 +273,18 @@ class KeywordEntry:
 def build_keyword_entries(
     languages: list[str] | None = None,
     custom_terms: list[str] | None = None,
+    allowed_terms: list[str] | None = None,
 ) -> list[KeywordEntry]:
     """Build structured multilingual keyword entries with IPA variants for KWS."""
     langs = [l.lower() for l in (languages or ["en", "fr", "ar", "darija"])]
+    allowed_norm = {normalize_multilingual_text(t.strip()) for t in (allowed_terms or []) if t and t.strip()}
     seen: set[str] = set()
     entries: list[KeywordEntry] = []
 
     for lang in langs:
         for raw in PROFANITY_LEXICONS.get(lang, []):
             norm = normalize_multilingual_text(raw.strip())
-            if not norm or norm in seen:
+            if not norm or norm in seen or norm in allowed_norm:
                 continue
             seen.add(norm)
             ipas = text_to_ipa_variants(norm)
@@ -291,7 +293,7 @@ def build_keyword_entries(
 
     for raw in custom_terms or []:
         norm = normalize_multilingual_text(raw.strip())
-        if not norm or norm in seen:
+        if not norm or norm in seen or norm in allowed_norm:
             continue
         seen.add(norm)
         ipas = text_to_ipa_variants(norm)
@@ -305,6 +307,7 @@ def build_profanity_lexicon(
     languages: list[str] | None = None,
     custom_terms: list[str] | None = None,
     override_terms: list[str] | None = None,
+    allowed_terms: list[str] | None = None,
 ) -> list[str]:
     if override_terms is not None:
         raw = override_terms
@@ -316,7 +319,12 @@ def build_profanity_lexicon(
         if custom_terms:
             raw.extend(custom_terms)
 
-    normalized = {normalize_multilingual_text(t.strip()) for t in raw if t and t.strip()}
+    allowed_norm = {normalize_multilingual_text(t.strip()) for t in (allowed_terms or []) if t and t.strip()}
+    normalized = {
+        normalize_multilingual_text(t.strip())
+        for t in raw
+        if t and t.strip()
+    } - allowed_norm
     return sorted(normalized, key=len, reverse=True)
 
 

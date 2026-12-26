@@ -202,7 +202,23 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
     @app.get("/api/settings/profanity")
     def get_profanity_settings(x_veil_token: str | None = Header(default=None)) -> dict:
         _check_token(x_veil_token)
-        return database.get_profanity_settings()
+        from veil.detectors.profanity_lexicon import PROFANITY_LEXICONS
+        cfg = database.get_profanity_settings()
+        return {
+            **cfg,
+            "builtin_counts": {k: len(v) for k, v in PROFANITY_LEXICONS.items()},
+        }
+
+    @app.get("/api/settings/profanity/words")
+    def get_profanity_words(
+        lang: str = Query(default="darija"),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        from veil.detectors.profanity_lexicon import PROFANITY_LEXICONS
+        key = lang.strip().lower()
+        words = PROFANITY_LEXICONS.get(key, [])
+        return {"language": key, "count": len(words), "words": words}
 
     @app.put("/api/settings/profanity")
     def update_profanity_settings(
@@ -210,9 +226,24 @@ def create_app(db: Database | None = None, api_token: str | None = None) -> Fast
         x_veil_token: str | None = Header(default=None),
     ) -> dict:
         _check_token(x_veil_token)
-        langs = payload.get("languages") or ["en", "fr", "ar"]
+        from veil.detectors.profanity_lexicon import PROFANITY_LEXICONS
+        langs = payload.get("languages") or ["en", "fr", "ar", "darija"]
         custom = payload.get("custom_terms") or []
-        return database.save_profanity_settings(langs, custom)
+        allowed = payload.get("allowed_terms") or []
+        saved = database.save_profanity_settings(langs, custom, allowed)
+        return {
+            **saved,
+            "builtin_counts": {k: len(v) for k, v in PROFANITY_LEXICONS.items()},
+        }
+
+    @app.post("/api/system/free-memory")
+    def free_system_memory(
+        unload_models: bool = Query(default=True),
+        x_veil_token: str | None = Header(default=None),
+    ) -> dict:
+        _check_token(x_veil_token)
+        from veil.detectors.registry import release_heavy_vram
+        return release_heavy_vram(unload_models=unload_models)
 
     @app.post("/api/system/pick-file")
     def pick_local_file(

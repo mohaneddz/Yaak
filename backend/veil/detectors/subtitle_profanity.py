@@ -59,6 +59,7 @@ class SubtitleProfanityDetector:
         terms: list[str] | None = None,
         languages: list[str] | None = None,
         custom_terms: list[str] | None = None,
+        allowed_terms: list[str] | None = None,
     ) -> list[EventRecord]:
         path = Path(subtitle_path)
         if not path.exists():
@@ -69,6 +70,7 @@ class SubtitleProfanityDetector:
             languages=languages,
             custom_terms=custom_terms,
             override_terms=terms,
+            allowed_terms=allowed_terms,
         )
         pattern = compile_profanity_regex(lexicon)
         if pattern is None:

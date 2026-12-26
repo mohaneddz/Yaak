@@ -271,6 +271,7 @@ class WhisperProfanityDetector:
         terms: list[str] | None = None,
         languages: list[str] | None = None,
         custom_terms: list[str] | None = None,
+        allowed_terms: list[str] | None = None,
         transcript_srt_out: Path | None = None,
     ) -> tuple[list[EventRecord], Path | None]:
         lexicon = set(
@@ -278,6 +279,7 @@ class WhisperProfanityDetector:
                 languages=languages,
                 custom_terms=custom_terms,
                 override_terms=terms,
+                allowed_terms=allowed_terms,
             )
         )
         if not lexicon:
