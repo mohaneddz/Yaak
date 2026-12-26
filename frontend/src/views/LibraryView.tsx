@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { EmptyLibraryArt } from "../components/YaakIllustrations";
 import type { CoverageReport, MediaItem } from "../types";
 import { formatBytes, formatShortTime } from "../utils/format";
 
@@ -333,6 +334,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
         {mediaList.length === 0 ? (
           <div className="surface-block" style={{ padding: "54px 24px", textAlign: "center" }}>
+            <EmptyLibraryArt />
             <h3 className="serif" style={{ fontSize: 22, margin: "0 0 8px" }}>
               Your local library is empty
             </h3>

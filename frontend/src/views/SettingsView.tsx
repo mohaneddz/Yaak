@@ -80,6 +80,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [profLangs, setProfLangs] = useState<string[]>(["en", "fr", "ar", "darija"]);
   const [customTermsText, setCustomTermsText] = useState("");
+  const [allowedTermsText, setAllowedTermsText] = useState("");
+  const [builtinCounts, setBuiltinCounts] = useState<Record<string, number>>({});
+  const [inspectLang, setInspectLang] = useState<string | null>(null);
+  const [inspectWords, setInspectWords] = useState<string[]>([]);
   const [profSavedMsg, setProfSavedMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -90,6 +94,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       .then((res) => {
         setProfLangs(res.languages);
         setCustomTermsText(res.custom_terms.join(", "));
+        setAllowedTermsText((res.allowed_terms ?? []).join(", "));
+        if (res.builtin_counts) setBuiltinCounts(res.builtin_counts);
       })
       .catch(() => {});
   }, []);
@@ -99,11 +105,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const saved = await api.saveProfanitySettings(profLangs, terms);
+    const allowed = allowedTermsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const saved = await api.saveProfanitySettings(profLangs, terms, allowed);
     setProfLangs(saved.languages);
     setCustomTermsText(saved.custom_terms.join(", "));
+    setAllowedTermsText((saved.allowed_terms ?? []).join(", "));
+    if (saved.builtin_counts) setBuiltinCounts(saved.builtin_counts);
     setProfSavedMsg("Saved");
     window.setTimeout(() => setProfSavedMsg(null), 2000);
+  };
+
+  const handleToggleInspectLang = async (lang: string) => {
+    if (inspectLang === lang) {
+      setInspectLang(null);
+      setInspectWords([]);
+      return;
+    }
+    setInspectLang(lang);
+    try {
+      const res = await api.getProfanityWords(lang);
+      setInspectWords(res.words);
+    } catch {
+      setInspectWords([]);
+    }
+  };
+
+  const handleFreeMemory = async () => {
+    try {
+      const res = await api.freeMemory(true);
+      setCacheNotice(
+        res.unloaded.length > 0
+          ? `Unloaded ${res.unloaded.join(", ")} (VRAM: ${res.vram_allocated_mb} MB)`
+          : `GPU allocator cache cleared (VRAM: ${res.vram_allocated_mb} MB)`,
+      );
+      window.setTimeout(() => setCacheNotice(null), 3200);
+    } catch {
+      // ignore
+    }
   };
 
   const handleClearCache = async () => {
@@ -518,13 +559,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span className="switch-track">
                   <span className="switch-thumb" />
                 </span>
-                <span>{lang.label}</span>
+                <span>
+                  {lang.label}
+                  {builtinCounts[lang.id] ? ` (${builtinCounts[lang.id]})` : ""}
+                </span>
               </label>
             ))}
           </div>
 
           <label className="field-label">
-            <span>Custom words or phrases (comma-separated)</span>
+            <span>Custom blocked words or phrases (comma-separated)</span>
             <input
               type="text"
               placeholder="e.g. customword1, custom phrase"
@@ -532,6 +576,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChange={(e) => setCustomTermsText(e.target.value)}
             />
           </label>
+
+          <label className="field-label">
+            <span>Allowlist — ignored words that will never be censored (comma-separated)</span>
+            <input
+              type="text"
+              placeholder="e.g. damn, hell, lookalikeword"
+              value={allowedTermsText}
+              onChange={(e) => setAllowedTermsText(e.target.value)}
+            />
+          </label>
+
+          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+            <span className="muted" style={{ fontSize: 11.5 }}>Inspect built-in dictionary:</span>
+            {(["darija", "ar", "fr", "en"] as const).map((lid) => (
+              <button
+                key={lid}
+                type="button"
+                className={inspectLang === lid ? "btn-lilac" : ""}
+                onClick={() => void handleToggleInspectLang(lid)}
+                style={{ fontSize: 11, padding: "3px 9px" }}
+              >
+                {lid.toUpperCase()} {builtinCounts[lid] ? `(${builtinCounts[lid]})` : ""}
+              </button>
+            ))}
+          </div>
+
+          {inspectLang && (
+            <div className="word-chip-grid" title="Built-in dictionary terms (click any language button above to close)">
+              {inspectWords.map((w) => (
+                <span key={w} className="word-chip">
+                  {w}
+                </span>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* Cache Management */}
@@ -548,7 +627,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {formatBytes(cacheInfo.subtitles_bytes)} • Total: {formatBytes(cacheInfo.total_bytes)}
                 </div>
               </div>
-              <div className="row" style={{ gap: 8 }}>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button onClick={handleFreeMemory} title="Unload idle AI models and release GPU VRAM while watching">
+                  Free Idle GPU Memory
+                </button>
                 <button onClick={handleClearAnalysisCache} title="Clear cached analysis runs while keeping manual event edits">
                   <span className="row" style={{ gap: 6 }}>
                     <Trash2 size={13} /> Clear Analysis Cache

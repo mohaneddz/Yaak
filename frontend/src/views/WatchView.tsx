@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import { CinemaViewport, type SubtitleCue, type UnscannedBehavior } from "../components/CinemaViewport";
+import { EmptyCinemaArt } from "../components/YaakIllustrations";
 import type { CoverageReport, EditManifest, EventRecord, MediaItem, PolicyRecord, ViewingProtectionMode } from "../types";
 
 interface WatchViewProps {
@@ -101,6 +102,7 @@ export const WatchView: React.FC<WatchViewProps> = ({
     return (
       <div className="watch-stage">
         <div className="surface-block" style={{ maxWidth: 460, textAlign: "center", padding: 36 }}>
+          <EmptyCinemaArt />
           <h2 className="serif" style={{ fontSize: 24, margin: "0 0 8px" }}>
             Nothing loaded for viewing
           </h2>

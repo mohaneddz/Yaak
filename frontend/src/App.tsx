@@ -23,6 +23,7 @@ import {
 import { MultitrackTimeline } from "./components/MultitrackTimeline";
 import { StudioInspector } from "./components/StudioInspector";
 import { VeilEmblem } from "./components/VeilEmblem";
+import { EmptyCinemaArt } from "./components/YaakIllustrations";
 import { WindowControls } from "./components/WindowControls";
 import type {
   AppSettings,
@@ -1186,6 +1187,7 @@ export default function App() {
               ) : (
                 <div className="watch-stage">
                   <div className="surface-block" style={{ maxWidth: 440, textAlign: "center", padding: 36 }}>
+                    <EmptyCinemaArt />
                     <h2 className="serif" style={{ fontSize: 24, margin: "0 0 8px" }}>
                       Open media to begin
                     </h2>

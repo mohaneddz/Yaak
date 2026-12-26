@@ -83,12 +83,35 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   getProfanitySettings: () =>
-    apiFetch<{ languages: string[]; custom_terms: string[] }>("/api/settings/profanity"),
-  saveProfanitySettings: (languages: string[], custom_terms: string[]) =>
-    apiFetch<{ languages: string[]; custom_terms: string[] }>("/api/settings/profanity", {
+    apiFetch<{
+      languages: string[];
+      custom_terms: string[];
+      allowed_terms: string[];
+      builtin_counts?: Record<string, number>;
+    }>("/api/settings/profanity"),
+  getProfanityWords: (lang: string) =>
+    apiFetch<{ language: string; count: number; words: string[] }>(
+      `/api/settings/profanity/words?lang=${encodeURIComponent(lang)}`,
+    ),
+  saveProfanitySettings: (
+    languages: string[],
+    custom_terms: string[],
+    allowed_terms: string[] = [],
+  ) =>
+    apiFetch<{
+      languages: string[];
+      custom_terms: string[];
+      allowed_terms: string[];
+      builtin_counts?: Record<string, number>;
+    }>("/api/settings/profanity", {
       method: "PUT",
-      body: JSON.stringify({ languages, custom_terms }),
+      body: JSON.stringify({ languages, custom_terms, allowed_terms }),
     }),
+  freeMemory: (unloadModels = true) =>
+    apiFetch<{ unloaded: string[]; vram_allocated_mb: number }>(
+      `/api/system/free-memory?unload_models=${unloadModels ? "true" : "false"}`,
+      { method: "POST" },
+    ),
   batchReviewEvents: (event_ids: string[], review_status: ReviewStatus) =>
     apiFetch<{ updated: number }>("/api/events/batch", {
       method: "POST",
