@@ -175,7 +175,18 @@ class PoseAnatomicalFallback:
         model = det_models.keypointrcnn_resnet50_fpn(weights=weights)
         model.eval().to(dev)
         self._model = model
-        self._device = dev
+        self._device = f"{dev} ({'fp16-amp' if use_cuda else 'fp32'})"
+
+    def unload(self) -> None:
+        if self._model is not None:
+            self._model = None
+            self._device = "lazy"
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
 
     def observe_person_pose(
         self,
@@ -209,7 +220,11 @@ class PoseAnatomicalFallback:
         tensor = torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0
         dev = next(self._model.parameters()).device
         with torch.no_grad():
-            out = self._model([tensor.to(dev)])[0]
+            if dev.type == "cuda":
+                with torch.amp.autocast("cuda"):
+                    out = self._model([tensor.to(dev, non_blocking=True)])[0]
+            else:
+                out = self._model([tensor.to(dev)])[0]
 
         scores = out["scores"].detach().cpu().numpy()
         kps = out["keypoints"].detach().cpu().numpy()

@@ -110,21 +110,25 @@ class PersonSegmenterAdapter:
 
         model.eval().to(dev)
         self._model = model
-        self._device = f"{dev} (fp32)"
+        self._device = f"{dev} ({'fp16-amp' if use_cuda else 'fp32'})"
 
-    def detect_persons(self, frame_bgr: np.ndarray) -> list[PersonInstance]:
-        self.ensure_loaded()
-        import torch
+    def unload(self) -> None:
+        if self._model is not None:
+            self._model = None
+            self._device = "lazy (unloaded)"
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
 
-        h, w = frame_bgr.shape[:2]
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        tensor = torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0
-        dev = next(self._model.parameters()).device
-        tensor = tensor.to(dev)
-
-        with torch.no_grad():
-            out = self._model([tensor])[0]
-
+    def _parse_single_output(
+        self,
+        out: dict[str, Any],
+        w: int,
+        h: int,
+    ) -> list[PersonInstance]:
         boxes = out["boxes"].detach().cpu().numpy()
         labels = out["labels"].detach().cpu().numpy()
         scores = out["scores"].detach().cpu().numpy()
@@ -134,7 +138,6 @@ class PersonSegmenterAdapter:
         persons: list[PersonInstance] = []
         pid = 1
         for idx in range(len(labels)):
-            # COCO class 1 == person
             if int(labels[idx]) != 1 or float(scores[idx]) < self.min_person_conf:
                 continue
             x1, y1, x2, y2 = boxes[idx]
@@ -150,7 +153,6 @@ class PersonSegmenterAdapter:
                 m = masks_np[idx, 0] >= 0.45
                 ys, xs = np.where(m)
                 if xs.size > 16:
-                    # Tighten/refine box to actual visible person silhouette with conservative padding
                     x1i = max(0, min(x1i, int(xs.min())))
                     y1i = max(0, min(y1i, int(ys.min())))
                     x2i = min(w, max(x2i, int(xs.max()) + 1))
@@ -169,6 +171,45 @@ class PersonSegmenterAdapter:
             )
             pid += 1
         return persons
+
+    def detect_persons(self, frame_bgr: np.ndarray) -> list[PersonInstance]:
+        return self.detect_persons_batch([frame_bgr], batch_size=1)[0]
+
+    def detect_persons_batch(
+        self,
+        frames_bgr: list[np.ndarray],
+        batch_size: int = 8,
+    ) -> list[list[PersonInstance]]:
+        if not frames_bgr:
+            return []
+        self.ensure_loaded()
+        import torch
+
+        dev = next(self._model.parameters()).device
+        use_amp = dev.type == "cuda"
+        all_results: list[list[PersonInstance]] = []
+
+        for start in range(0, len(frames_bgr), max(1, batch_size)):
+            chunk = frames_bgr[start : start + max(1, batch_size)]
+            tensors = []
+            dims = []
+            for fr in chunk:
+                h, w = fr.shape[:2]
+                dims.append((w, h))
+                rgb = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
+                tensors.append((torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0).to(dev, non_blocking=use_amp))
+
+            with torch.no_grad():
+                if use_amp:
+                    with torch.amp.autocast("cuda"):
+                        outs = self._model(tensors)
+                else:
+                    outs = self._model(tensors)
+
+            for out, (w, h) in zip(outs, dims):
+                all_results.append(self._parse_single_output(out, w, h))
+
+        return all_results
 
     def elevate_detections_to_persons(
         self,

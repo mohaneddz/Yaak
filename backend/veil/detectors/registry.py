@@ -68,6 +68,59 @@ def get_pose_fallback() -> "PoseAnatomicalFallback | None":
     return PoseAnatomicalFallback()
 
 
+def release_heavy_vram(unload_models: bool = False) -> dict[str, object]:
+    """
+    Free unused CUDA allocator memory (and optionally unload heavy PyTorch models when idle)
+    so Yaak sits at minimal RAM/VRAM during ordinary playback.
+    """
+    unloaded: list[str] = []
+    if unload_models:
+        try:
+            pseg = get_person_segmenter("ssdlite")
+            if getattr(pseg, "_model", None) is not None:
+                pseg.unload()
+                unloaded.append("ssdlite")
+        except Exception:
+            pass
+        try:
+            pose = get_pose_fallback()
+            if pose is not None and getattr(pose, "_model", None) is not None:
+                pose.unload()
+                unloaded.append("keypointrcnn")
+        except Exception:
+            pass
+        try:
+            sem = get_semantic_temporal_detector()
+            if getattr(sem, "_model", None) is not None:
+                sem._model = None
+                sem._group_embeddings = None
+                sem._device = "lazy (unloaded)"
+                unloaded.append("mobileclip2")
+        except Exception:
+            pass
+        try:
+            nv = get_nonverbal_audio_detector()
+            if getattr(nv, "_model", None) is not None:
+                nv._model = None
+                nv._extractor = None
+                nv._device = "lazy (unloaded)"
+                unloaded.append("nonverbal_ast")
+        except Exception:
+            pass
+
+    vram_after_mb = 0.0
+    try:
+        import gc
+        gc.collect()
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            vram_after_mb = round(torch.cuda.memory_allocated() / (1024 * 1024), 1)
+    except Exception:
+        pass
+    return {"unloaded": unloaded, "vram_allocated_mb": vram_after_mb}
+
+
 def get_visual_detector(detector_id: str) -> VisualDetector:
     if detector_id == NudeNetAdapter.DETECTOR_ID:
         return get_nudenet_detector()

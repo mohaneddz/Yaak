@@ -442,6 +442,7 @@ def run_analysis(
                 "profanity_terms": sorted(req.profanity_terms) if req.profanity_terms else "default",
                 "languages": sorted(prof_cfg["languages"]),
                 "custom_terms": sorted(prof_cfg["custom_terms"]),
+                "allowed_terms": sorted(prof_cfg.get("allowed_terms") or []),
             }
             settings_hash = _hash_settings(settings)
 
@@ -461,6 +462,7 @@ def run_analysis(
                 terms=req.profanity_terms,
                 languages=prof_cfg["languages"],
                 custom_terms=prof_cfg["custom_terms"],
+                allowed_terms=prof_cfg.get("allowed_terms") or [],
             )
             # Clip out-of-range subtitle events past the video duration
             events = [e for e in events if e.start_s < media.duration_s]
@@ -553,6 +555,7 @@ def run_analysis(
                 "variant": kws_det.variant,
                 "languages": sorted(prof_cfg["languages"]),
                 "custom_terms": sorted(prof_cfg["custom_terms"]),
+                "allowed_terms": sorted(prof_cfg.get("allowed_terms") or []),
             }
             settings_hash = _hash_settings(settings)
             if not req.force_rerun:
@@ -614,6 +617,7 @@ def run_analysis(
                 "profanity_terms": sorted(req.profanity_terms) if req.profanity_terms else "default",
                 "languages": sorted(prof_cfg["languages"]),
                 "custom_terms": sorted(prof_cfg["custom_terms"]),
+                "allowed_terms": sorted(prof_cfg.get("allowed_terms") or []),
             }
             settings_hash = _hash_settings(settings)
 
@@ -634,6 +638,7 @@ def run_analysis(
                 terms=req.profanity_terms,
                 languages=prof_cfg["languages"],
                 custom_terms=prof_cfg["custom_terms"],
+                allowed_terms=prof_cfg.get("allowed_terms") or [],
                 transcript_srt_out=srt_out,
             )
             if srt_written and not media.subtitle_path:
@@ -729,6 +734,7 @@ def run_analysis(
                 "variant": kws_det.variant,
                 "languages": sorted(prof_cfg["languages"]),
                 "custom_terms": sorted(prof_cfg["custom_terms"]),
+                "allowed_terms": sorted(prof_cfg.get("allowed_terms") or []),
             }
             settings_hash = _hash_settings(settings)
             if not req.force_rerun:
@@ -1359,6 +1365,8 @@ def run_shared_visual_and_parallel_audio(
         scene_boundaries=media.scene_boundaries,
         duration_s=media.duration_s,
     )
+    from veil.detectors.registry import release_heavy_vram
+    release_heavy_vram(unload_models=False)
     if stage_timings is not None:
         stage_timings.update(audio_timings)
         stage_timings["fusion_ms"] = round((time.perf_counter() - t_fuse0) * 1000.0, 2)
